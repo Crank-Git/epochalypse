@@ -39,7 +39,7 @@ func TestCSRFProtectsEveryOwnerMutation(t *testing.T) {
 			})
 		}
 	}
-	if s.login.identity.count != 0 {
+	if len(s.login.sources) != 0 {
 		t.Fatal("CSRF rejections consume password attempts")
 	}
 }

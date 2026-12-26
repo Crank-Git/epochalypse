@@ -24,6 +24,14 @@ type Authority struct {
 	cache            *snapshot
 }
 
+// question contains one accepted query with a canonical name.
+type question struct {
+	name   string
+	typ    uint16
+	secure bool
+	now    time.Time
+}
+
 type infrastructureSigner interface {
 	PublicKey() *dns.DNSKEY
 	SignInfrastructure([]dns.RR, time.Time) (*dns.RRSIG, error)
@@ -84,20 +92,32 @@ func (a *Authority) Packet(data []byte, udp bool, now time.Time) []byte {
 		reply.Rcode = dns.RcodeRefused
 		return wire(reply)
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	snap, err := a.current(now)
-	if err != nil {
+	q := question{name: dnsutil.Canonical(request.Question[0].Header().Name), typ: dns.RRToType(request.Question[0]), secure: request.Security, now: now}
+	if err := a.answer(reply, q); err != nil {
+		reply.Answer, reply.Ns = nil, nil
 		reply.Rcode = dns.RcodeServerFailure
 		return wire(reply)
 	}
 	reply.Authoritative = true
 	reply.UDPSize = min(max(request.UDPSize, 512), 1232)
-	snap.answer(reply, dnsutil.Canonical(request.Question[0].Header().Name), dns.RRToType(request.Question[0]), request.Security)
 	if udp && reply.Len() > int(reply.UDPSize) {
 		dnsutil.Truncate(reply)
 	}
 	return wire(reply)
+}
+
+func (a *Authority) answer(reply *dns.Msg, q question) error {
+	if a.countdowns != nil {
+		return a.answerCountdown(reply, q)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	snap, err := a.current(q.now)
+	if err != nil {
+		return err
+	}
+	snap.answer(reply, q.name, q.typ, q.secure)
+	return nil
 }
 
 func (a *Authority) accepts(r *dns.Msg) bool {

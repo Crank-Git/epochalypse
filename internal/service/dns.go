@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -62,31 +63,54 @@ func refused(query []byte) []byte {
 	return response
 }
 
+const maxListenerDelay = time.Second
+
+// nextListenerDelay bounds the retry rate while an error such as descriptor exhaustion persists.
+func nextListenerDelay(delay time.Duration) time.Duration {
+	return min(max(2*delay, 5*time.Millisecond), maxListenerDelay)
+}
+
+// serveUDP stops only after its socket closes.
+// Any other return stops the whole process, so a remote peer must not cause one.
 func (d *dnsListeners) serveUDP() error {
 	buffer := make([]byte, maxDNSMessage)
+	var delay time.Duration
 	for {
 		n, peer, err := d.udp.ReadFrom(buffer)
-		if err != nil {
+		if errors.Is(err, net.ErrClosed) {
 			return err
 		}
+		if err != nil {
+			delay = nextListenerDelay(delay)
+			time.Sleep(delay)
+			continue
+		}
+		delay = 0
 		response := refused(buffer[:n])
 		if d.respond != nil {
 			response = d.respond(buffer[:n], true)
 		}
 		if response != nil {
-			if _, err := d.udp.WriteTo(response, peer); err != nil {
-				return err
-			}
+			// The peer selects its source address, and the kernel rejects a reply to port 0.
+			_, _ = d.udp.WriteTo(response, peer)
 		}
 	}
 }
 
+// serveTCP stops only after its listener closes, for the same reason as serveUDP.
 func (d *dnsListeners) serveTCP() error {
+	var delay time.Duration
 	for {
 		conn, err := d.tcp.Accept()
-		if err != nil {
+		if errors.Is(err, net.ErrClosed) {
 			return err
 		}
+		if err != nil {
+			delay = nextListenerDelay(delay)
+			time.Sleep(delay)
+			continue
+		}
+		delay = 0
 		if d.respond != nil {
 			if !d.track(conn) {
 				_ = conn.Close()

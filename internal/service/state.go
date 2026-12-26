@@ -128,9 +128,9 @@ func (s *mainState) close() {
 }
 
 func (s *mainState) routes(mux *http.ServeMux, lab bool) {
-	api := &capsuleAPI{store: s.capsules, now: func() time.Time { return time.Now().UTC().Truncate(time.Second) }, slots: s.capsuleSlots, timeout: 10 * time.Second, beacon: capsule.QuicknetRelay()}
+	api := &capsuleAPI{store: s.capsules, now: func() time.Time { return time.Now().UTC().Truncate(time.Second) }, slots: s.capsuleSlots, publicSlots: make(chan struct{}, 4), timeout: 10 * time.Second, beacon: capsule.QuicknetRelay()}
 	api.routes(mux, s.owner, lab)
-	countdowns := &countdownAPI{store: s.countdowns, now: time.Now, slots: s.countdownSlots}
+	countdowns := &countdownAPI{store: s.countdowns, now: time.Now, slots: s.countdownSlots, publicSlots: make(chan struct{}, 4)}
 	countdowns.routes(mux, s.owner, lab)
 	switchesAPI := &switchAPI{store: s.switches, now: time.Now, slots: s.switchSlots}
 	switchesAPI.routes(mux, s.owner, lab)

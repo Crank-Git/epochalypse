@@ -234,8 +234,8 @@ func TestPublicCapsuleRejectsDraftsAndInvalidRequests(t *testing.T) {
 			t.Fatalf("canceled: %d", w.Code)
 		}
 	}
-	for range cap(h.api.slots) {
-		h.api.slots <- struct{}{}
+	for range cap(h.api.publicSlots) {
+		h.api.publicSlots <- struct{}{}
 	}
 	if w := h.send(httptest.NewRequest("GET", "https://localhost/c/"+draft.ID, nil)); w.Code != 429 {
 		t.Fatalf("slots: %d", w.Code)

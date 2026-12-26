@@ -26,7 +26,7 @@ func (api *capsuleAPI) publicControls(mux *http.ServeMux, lab bool) {
 		{"/api/v1/public/capsules/{id}/download", api.download},
 		{"/api/v1/public/capsules/{id}/bundle", api.bundle},
 	} {
-		mux.Handle(route.path, owner.SecureHandler(lab, api.route("GET", route.serve)))
+		mux.Handle(route.path, owner.SecureHandler(lab, api.publicRoute(route.serve)))
 	}
 	mux.Handle("GET /c/style.css", owner.SecureHandler(lab, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")

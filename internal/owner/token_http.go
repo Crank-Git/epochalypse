@@ -124,6 +124,16 @@ func (s *Store) createToken(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(grant)
 }
 
+func (s *Store) listTokens(w http.ResponseWriter, _ *http.Request) {
+	tokens, err := s.Tokens()
+	if err != nil {
+		webError(w, 503, "unavailable", "Owner access is unavailable.")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(tokens)
+}
+
 func tokenRequestError(w http.ResponseWriter, err error) {
 	var sizeError *http.MaxBytesError
 	if errors.As(err, &sizeError) {

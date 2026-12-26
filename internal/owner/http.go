@@ -32,6 +32,7 @@ func (s *Store) Handler(lab bool) http.Handler {
 	mux.Handle("DELETE /api/v1/session", s.RequireOwner(http.HandlerFunc(s.signOut)))
 	mux.HandleFunc("POST /owner/sign-in", s.signIn)
 	mux.Handle("POST /owner/sign-out", s.RequireOwner(http.HandlerFunc(s.signOut)))
+	mux.Handle("GET /api/v1/tokens", s.RequireOwner(http.HandlerFunc(s.listTokens)))
 	mux.Handle("POST /api/v1/tokens", s.RequireOwner(http.HandlerFunc(s.createToken)))
 	mux.Handle("DELETE /api/v1/tokens/{id}", s.RequireOwner(http.HandlerFunc(s.revokeToken)))
 	return SecureHandler(lab, mux)
