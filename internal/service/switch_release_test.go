@@ -35,6 +35,8 @@ func TestSwitchShowsSignedReleaseBoundary(t *testing.T) {
 	partial := proof
 	partial.ConfirmedRequest, partial.ConfirmedReceipts = arm.Request, arm.Armed
 	partial.Receipts = proof.Receipts[:2]
+	direct := partial
+	direct.Receipts = proof.Receipts
 	armed := draft.CreatedAt.Unix() + draft.IntervalSeconds
 	for _, tc := range []struct {
 		name, path string
@@ -44,6 +46,7 @@ func TestSwitchShowsSignedReleaseBoundary(t *testing.T) {
 	}{
 		{"armed", "/arm", arm, armed, "Armed — three matching durable receipts"},
 		{"uncertain renewal", "/checkins", partial, armed, "Uncertain outcome — incomplete receipts do not prove rejection."},
+		{"receipts of an unconfirmed request", "/checkins", direct, armed + 1, "Renewed — three matching durable receipts confirm the request."},
 		{"confirmed renewal", "/checkins", proof, armed + 1, "Renewed — three matching durable receipts confirm the request."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
