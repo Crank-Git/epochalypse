@@ -105,12 +105,19 @@ The transition adapter must authenticate that material and enforce one immutable
 It must validate freshness before a new clock assessment and before any receipt or share.
 The journal does not provide protocol semantics.
 The transition adapter supplies prepare, arm, and signed check-in endpoints.
-The release scheduler and public recovery endpoints use the same serialized authority transition as check-in.
+The release scheduler uses the same serialized authority transition as check-in.
+The public recovery endpoints read committed state. They make no release decision and take no clock sample.
 
 `POST /agent/v1/switches/{id}/checkins` uses the existing signed envelope and HTTPS identity pins.
 The agent verifies the enrolled owner, immutable content, increasing sequence, and nondecreasing signed deadline.
 An exact retry preserves the accepted request and receipt bytes.
 One fresh clock assessment checks both the prior release boundary and the proposed release boundary.
+The public manifest contains the accepted request, so any client can send an exact retry.
+If a receipt exists, an exact retry can reuse a clock sample that is less than five seconds old.
+That reuse changes no deadline. An older sample requires a fresh assessment.
+Arm and check-in requests have a 64 KiB body limit. They need no request slot before the agent verifies the owner signature.
+Preparation, public manifests, public ciphertext, and retries each use separate slots.
+Anonymous requests therefore cannot consume the capacity that a new check-in needs.
 Arrival time never extends either signed deadline.
 The agent persists accepted intent before it signs and persists a receipt.
 Restart validates renewed material against the retained original prepare request and the complete authority journal.
@@ -223,7 +230,7 @@ Residual rate uncertainty must not exceed 100 parts per million.
 The adapter also accounts for integer quantization within the two-second ceiling.
 
 The resulting lower bound is the sampled UTC second minus two seconds.
-Use that result for this decision only.
+Use that result for this decision only, except for the exact retry described above.
 An elapsed duration never projects release authority into a later decision.
 
 Validate durable authority and irreversible latches before the clock assessment.

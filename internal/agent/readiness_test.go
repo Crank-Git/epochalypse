@@ -35,6 +35,9 @@ func TestReadinessReportsSyntheticRuntimeWithoutAuthorityMutation(t *testing.T) 
 		t.Fatal("metadata changes durable authority")
 	}
 	service.transitions.clock = func() (Reading, error) { return Reading{}, ErrClock }
+	if err := service.transitions.Publish(); err != nil {
+		t.Fatal(err)
+	}
 	response := httptest.NewRecorder()
 	service.Handler().ServeHTTP(response, httptest.NewRequest("GET", "/readyz", nil))
 	if response.Code != 503 {

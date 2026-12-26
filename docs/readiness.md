@@ -42,7 +42,8 @@ The inventory preserves the signed certificate format.
 `GET /readyz` adds current readiness measurements. An unavailable runtime returns HTTP 503.
 These routes require no owner session. They omit keys, shares, ciphertext, private preparation data, paths, and clock profile evidence.
 
-An agent checks its open authority, pinned volume marker, checkpoint slots, irreversible safety state, and current clock assessment.
+An agent checks its open authority, pinned volume marker, checkpoint slots, irreversible safety state, and last clock assessment.
+The publisher renews that assessment every five seconds. A readiness request takes no clock sample.
 The checks read state without a publication, renewal, receipt, or durable clock decision.
 An unsafe clock prevents readiness. A durable release remains available through public recovery without a fresh clock.
 Synthetic clock or storage modes report `synthetic: true` and `production_ready: false`.

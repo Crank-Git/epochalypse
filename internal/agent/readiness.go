@@ -6,7 +6,8 @@ import (
 	"path/filepath"
 )
 
-// Readiness reads current authority and clock evidence without a durable decision.
+// Readiness reads current authority and the last clock result without a durable decision.
+// Any client can request this report, so it must not cause a clock sample.
 func (s *Service) Readiness() runtimeinfo.Report {
 	report := runtimeinfo.New("agent", s.transitions.agentID)
 	report.Synthetic = s.synthetic
@@ -16,10 +17,7 @@ func (s *Service) Readiness() runtimeinfo.Report {
 		return report
 	}
 	report.StateReady = s.journal.readinessStorage() && !state.UnsafeClock
-	if s.transitions.clock != nil {
-		_, err = s.transitions.clock()
-		report.ClockReady = err == nil
-	}
+	report.ClockReady = s.transitions.clockReady.Load()
 	// A released manifest needs no new clock decision.
 	report.RecoveryAvailable = report.StateReady && state.PossibleDisclosure
 	report.Ready = report.StateReady && report.ClockReady

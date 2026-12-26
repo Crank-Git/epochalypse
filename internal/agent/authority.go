@@ -302,6 +302,14 @@ func (j *Journal) Snapshot() (State, error) {
 	return cloneAuthorityState(j.state), nil
 }
 
+// accepted returns the current phase and request without a copy of the content.
+// The caller must not change the returned bytes.
+func (j *Journal) accepted() (uint8, []byte) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.state.Phase, j.state.AcceptedRequest
+}
+
 // Commit appends one complete state before it updates the disposable checkpoint.
 func (j *Journal) Commit(next State) (State, error) {
 	j.mu.Lock()
