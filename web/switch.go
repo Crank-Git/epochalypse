@@ -12,7 +12,7 @@ const SwitchHTML = `<!doctype html>
 <p>Interval: 1 hour to 365 days. Grace: zero to 30 days.</p>
 <p id="switch-preview" aria-live="polite"></p><button type="submit">Create draft</button></fieldset></form>
 <p id="switch-status" role="status" tabindex="-1">Check the owner session.</p>
-<section><h2>Retained switches</h2><p>These records show retained evidence. An absent receipt does not prove that an agent rejects an arm request.</p><ul id="switch-list">{{range .}}{{$id := .ID}}<li data-id="{{$id}}"><code>{{$id}}</code>{{if not .RenewalStatus}}{{if .Arm}}<p>{{if eq .State "armed"}}Armed — three matching durable receipts{{else}}Uncertain outcome — the owner issues an arm request{{end}}</p><p>Armed receipts: {{len .Arm.Armed}} of 3.</p>{{else}}<p>Draft — no arm evidence reported. Remote agent state is unknown.</p>{{end}}{{end}}<p>Interval: {{.IntervalSeconds}} seconds. Grace: {{.GraceSeconds}} seconds.</p>{{with .RenewalStatus}}<section class="renewal-status" aria-label="Renewal evidence"><h3>Latest renewal</h3>{{if .Confirmed}}<p class="renewal-outcome">Renewed — three matching durable receipts confirm the request.</p>{{else}}<p class="renewal-outcome">Uncertain outcome — incomplete receipts do not prove rejection.</p>{{end}}<p>B0: <time class="renewal-time" data-unix="{{.B0}}">{{.B0}}</time>. Earliest possible disclosure boundary.</p><p>Bmax: <time class="renewal-time" data-unix="{{.Bmax}}">{{.Bmax}}</time>. Latest boundary already issued for transmission.</p><p class="renewal-allowance">E assumptions: {{.Allowance}}</p><p>Deadline: <time class="renewal-time" data-unix="{{.Deadline}}">{{.Deadline}}</time>.</p><p>Grace: {{.Grace}} seconds.</p><ul class="renewal-agents" aria-label="Agent receipt evidence">{{range .Agents}}<li data-agent-id="{{.ID}}">Agent {{.ID}}: {{.State}}</li>{{end}}</ul></section>{{end}}<form class="renewal-evidence-form"><label for="renewal-evidence-{{$id}}">Import renewal evidence from the CLI</label> <input id="renewal-evidence-{{$id}}" name="evidence" type="file" accept="application/json,.json" required><button type="submit">Submit check-in evidence</button><p class="renewal-evidence-status" role="status"></p></form><a href="/api/v1/switches/{{$id}}">Inspect signed arm evidence</a></li>{{end}}</ul></section></main></body></html>`
+<section><h2>Retained switches</h2><p>These records show retained evidence. An absent receipt does not prove that an agent rejects an arm request.</p><ul id="switch-list">{{range .}}{{$id := .ID}}<li data-id="{{$id}}"><code>{{$id}}</code>{{if not .RenewalStatus}}{{if .Arm}}<p>{{if eq .State "armed"}}Armed — three matching durable receipts{{else}}Uncertain outcome — the owner issues an arm request{{end}}</p><p>Armed receipts: {{len .Arm.Armed}} of 3.</p>{{else}}<p>Draft — no arm evidence reported. Remote agent state is unknown.</p><form class="draft-delete-form"><label for="draft-delete-{{$id}}">Repeat the exact switch identifier</label> <input id="draft-delete-{{$id}}" name="confirm" autocomplete="off" required><button type="submit">Delete draft</button><p>Deletion removes this local record. It stops no agent.</p><p class="draft-delete-status" role="status"></p></form>{{end}}{{end}}<p>Interval: {{.IntervalSeconds}} seconds. Grace: {{.GraceSeconds}} seconds.</p>{{with .RenewalStatus}}<section class="renewal-status" aria-label="Renewal evidence"><h3>Latest renewal</h3>{{if .Confirmed}}<p class="renewal-outcome">Renewed — three matching durable receipts confirm the request.</p>{{else}}<p class="renewal-outcome">Uncertain outcome — incomplete receipts do not prove rejection.</p>{{end}}<p>B0: <time class="renewal-time" data-unix="{{.B0}}">{{.B0}}</time>. Earliest possible disclosure boundary.</p><p>Bmax: <time class="renewal-time" data-unix="{{.Bmax}}">{{.Bmax}}</time>. Latest boundary already issued for transmission.</p><p class="renewal-allowance">E assumptions: {{.Allowance}}</p><p>Deadline: <time class="renewal-time" data-unix="{{.Deadline}}">{{.Deadline}}</time>.</p><p>Grace: {{.Grace}} seconds.</p><ul class="renewal-agents" aria-label="Agent receipt evidence">{{range .Agents}}<li data-agent-id="{{.ID}}">Agent {{.ID}}: {{.State}}</li>{{end}}</ul></section>{{end}}<form class="renewal-evidence-form"><label for="renewal-evidence-{{$id}}">Import renewal evidence from the CLI</label> <input id="renewal-evidence-{{$id}}" name="evidence" type="file" accept="application/json,.json" required><button type="submit">Submit check-in evidence</button><p class="renewal-evidence-status" role="status"></p></form><a href="/api/v1/switches/{{$id}}">Inspect signed arm evidence</a></li>{{end}}</ul></section></main></body></html>`
 
 // SwitchJS labels proposed times before the owner creates a draft.
 const SwitchJS = `'use strict';
@@ -45,13 +45,26 @@ const SwitchJS = `'use strict';
    finally {form.querySelector('button').disabled=false;}
   });
  });
+ document.querySelectorAll('.draft-delete-form').forEach(form=>{
+  form.addEventListener('submit',async event=>{
+   event.preventDefault();
+   const item=form.closest('li'), button=form.querySelector('button'), message=form.querySelector('.draft-delete-status');
+   if (form.elements.confirm.value!==item.dataset.id) {message.textContent='Repeat the exact switch identifier to confirm deletion.';return;}
+   button.disabled=true; message.textContent='The deletion is pending.';
+   try {
+    const proof=await request('/api/v1/csrf');
+    await request('/api/v1/switches/'+encodeURIComponent(item.dataset.id),{method:'DELETE',headers:{'Content-Type':'application/json','X-CSRF-Token':proof.csrf_token},body:JSON.stringify({confirm:item.dataset.id})});
+    item.remove(); status.textContent='Draft deleted.'; status.focus();
+   } catch(error) {message.textContent=error.message || 'The deletion fails.';button.disabled=false;}
+  });
+ });
  function times() {
   if (!interval.validity.valid || !grace.validity.valid) {preview.textContent='Enter whole seconds within the permitted ranges.';return;}
   const deadline=new Date(Date.now()+Number(interval.value)*1000), boundary=new Date(deadline.getTime()+Number(grace.value)*1000);
   preview.textContent='Proposed times if armed now. Deadline UTC: '+deadline.toISOString()+'. Deadline local: '+deadline.toLocaleString()+'. Grace: '+grace.value+' seconds. Release boundary UTC: '+boundary.toISOString()+'. Release boundary local: '+boundary.toLocaleString()+'. Preview only; no agent accepts these times.';
  }
  async function request(path,options={}) {
-  const response=await fetch(path,{...options,signal:AbortSignal.timeout(10000),cache:'no-store'}),body=await response.json();
+  const response=await fetch(path,{...options,signal:AbortSignal.timeout(10000),cache:'no-store'}),body=response.status===204?undefined:await response.json();
   if (!response.ok) throw new Error(body.error?.message || 'The switch request fails.');
   return body;
  }

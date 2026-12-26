@@ -270,3 +270,41 @@ func newDraftStore(t *testing.T, directory string) (*installation.Store, *Store)
 	t.Cleanup(func() { _ = store.Close(); _ = shared.Close() })
 	return shared, store
 }
+
+func TestDeleteRemovesOnlyAnUnarmedDraft(t *testing.T) {
+	_, s := newDraftStore(t, t.TempDir())
+	ctx := context.Background()
+	draft, err := s.Create(ctx, Input{}, switchTestNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	armed, err := s.Create(ctx, Input{}, switchTestNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := armEvidence(t, armed)
+	evidence.Armed = evidence.Armed[:1]
+	if _, err := s.ObserveArm(ctx, armed.ID, evidence); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete(ctx, armed.ID, armed.ID); !errors.Is(err, ErrArmed) {
+		t.Fatalf("delete with arm evidence: %v", err)
+	}
+	if err := s.Delete(ctx, draft.ID, armed.ID); !errors.Is(err, ErrInput) {
+		t.Fatalf("delete with another confirmation: %v", err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := s.Delete(canceled, draft.ID, draft.ID); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled deletion: %v", err)
+	}
+	if err := s.Delete(ctx, draft.ID, draft.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete(ctx, draft.ID, draft.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second deletion: %v", err)
+	}
+	if list, err := s.List(); err != nil || len(list) != 1 || list[0].ID != armed.ID {
+		t.Fatalf("retained switches: %v %v", list, err)
+	}
+}

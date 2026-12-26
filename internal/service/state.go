@@ -128,7 +128,7 @@ func (s *mainState) close() {
 }
 
 func (s *mainState) routes(mux *http.ServeMux, lab bool) {
-	api := &capsuleAPI{store: s.capsules, now: func() time.Time { return time.Now().UTC().Truncate(time.Second) }, slots: s.capsuleSlots, publicSlots: make(chan struct{}, 4), timeout: 10 * time.Second, beacon: capsule.QuicknetRelay()}
+	api := &capsuleAPI{store: s.capsules, now: func() time.Time { return time.Now().UTC().Truncate(time.Second) }, slots: s.capsuleSlots, publicSlots: make(chan struct{}, 4), timeout: 10 * time.Second, beacon: capsule.RetainVerified(capsule.QuicknetRelay())}
 	api.routes(mux, s.owner, lab)
 	countdowns := &countdownAPI{store: s.countdowns, now: time.Now, slots: s.countdownSlots, publicSlots: make(chan struct{}, 4)}
 	countdowns.routes(mux, s.owner, lab)
@@ -136,7 +136,9 @@ func (s *mainState) routes(mux *http.ServeMux, lab bool) {
 	switchesAPI.routes(mux, s.owner, lab)
 	s.publicWindowRoutes(mux, lab)
 	s.observationRoutes(mux, lab)
-	mux.Handle("/api/v1/windows", owner.SecureHandler(lab, s.owner.RequireOwner(windowHandler(s.windows, time.Now))))
+	for _, path := range []string{"/api/v1/windows", "/api/v1/windows/{id}"} {
+		mux.Handle(path, owner.SecureHandler(lab, s.owner.RequireOwner(windowHandler(s.windows, time.Now))))
+	}
 	ownerHandler := s.owner.Handler(lab)
 	for _, path := range []string{"/owner", "/owner/", "/api/v1/csrf", "/api/v1/session", "/api/v1/tokens", "/api/v1/tokens/", "/api/v1/dashboard"} {
 		mux.Handle(path, ownerHandler)

@@ -114,6 +114,8 @@ Callers must pass an explicit content limit. A changed upload limit does not cha
 
 `RecoveryBundle.Open(ctx, source, now)` authenticates the complete JWE object before it returns plaintext.
 Tlock recovery verifies the pinned beacon and authenticates the complete key wrapper first.
+The main service retains each verified beacon signature in memory, so a later relay failure does not affect that round.
+A restart clears these signatures. The next recovery requests the signature again.
 Recovery uses the stored content size rather than a current upload setting.
 It requires no store access after bundle creation.
 Before the effective release time, encrypted modes return `ErrTooEarly` without a beacon request.
@@ -149,6 +151,7 @@ Part headers exclude transfer encodings and unknown header names. Duplicate or u
 The complete upload allowance is the plaintext limit plus 65536 bytes for multipart structure and metadata.
 The parser also checks each field's own bound. It bounds unknown-length bodies and trailing multipart data before preparation starts.
 Configure the plaintext allowance through `capsule_plaintext_limit` in the version 1 local JSON configuration.
+`EPOCHALYPSE_MAX_UPLOAD_BYTES` overrides that value. It also supplies the default for the CLI `--plaintext-limit` flag.
 An absent or zero configuration value selects the 10 MiB default. Invalid or overflowing limits prevent startup.
 
 Publication accepts an empty body or one empty JSON object, with at most 1024 bytes.

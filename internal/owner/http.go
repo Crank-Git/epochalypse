@@ -69,7 +69,7 @@ func APIError(w http.ResponseWriter, status int, code, message string, fields ma
 func (s *Store) page(w http.ResponseWriter, r *http.Request) {
 	signedIn := false
 	if cookie, err := r.Cookie(cookieName); err == nil && len(r.Header.Values("Authorization")) == 0 {
-		_, err = s.Authenticate(cookie.Value, time.Now())
+		_, err = s.authenticateSession(cookie.Value, s.webNow, true)
 		if err != nil && !errors.Is(err, ErrCredentials) {
 			dashboardUnavailable(w)
 			return

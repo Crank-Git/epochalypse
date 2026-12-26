@@ -3,6 +3,7 @@ package backup
 import (
 	"context"
 	"errors"
+	"filippo.io/age"
 	"os"
 	"path/filepath"
 	"testing"
@@ -76,5 +77,32 @@ func TestPublicationRejectsChangedSourceWithoutDestination(t *testing.T) {
 	entries, err := os.ReadDir(parent)
 	if err != nil || len(entries) != 0 {
 		t.Fatal("publication leaves partial state")
+	}
+}
+
+func TestPublicationIgnoresATrailingSlash(t *testing.T) {
+	a := installationArchive(t, nil)
+	destination := restoreDestination(t, a)
+	if err := os.Mkdir(destination.Path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	destination.Path += "/"
+	if err := a.Install(context.Background(), destination, testLimits(t)); err == nil {
+		t.Fatal("restore installs below an existing destination")
+	}
+	identity, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SealFile(context.Background(), destination.Path, a, identity.Recipient(), testLimits(t)); err == nil {
+		t.Fatal("backup writes below an existing output path")
+	}
+	assertEmpty(t, destination.Path)
+	destination.Path = filepath.Join(t.TempDir(), "fresh") + "/"
+	if err := a.Install(context.Background(), destination, testLimits(t)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(destination.Path, "config/main.json")); err != nil {
+		t.Fatalf("restore misses the selected destination: %v", err)
 	}
 }

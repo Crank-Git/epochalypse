@@ -110,3 +110,16 @@ func TestDomainReportSeparatesSharedAndUnknownDeclarations(t *testing.T) {
 		t.Fatalf("domain issues: %+v", issues)
 	}
 }
+
+func TestDomainReportIncludesEveryDeclaredDimension(t *testing.T) {
+	for _, names := range [][3]string{{"datacenter", "datacenter", "datacenter"}, {"Provider", " provider ", "PROVIDER"}} {
+		inventory := inventoryFixture(t)
+		for index := range inventory.Agents {
+			inventory.Agents[index].Domains = map[string]string{names[index]: "Shared Site"}
+		}
+		issues := inventory.DomainIssues()
+		if len(issues) != 1 || issues[0].Kind != "shared" || issues[0].Domain != domainName(names[0]) || len(issues[0].Agents) != 3 {
+			t.Fatalf("shared %q: %+v", names[0], issues)
+		}
+	}
+}

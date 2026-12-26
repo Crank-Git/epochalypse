@@ -36,6 +36,14 @@ func openDNS(ctx context.Context, address string) (*dnsListeners, error) {
 		_ = tcp.Close()
 		return nil, fmt.Errorf("bind UDP DNS address: %w", err)
 	}
+	if conn, ok := udp.(*net.UDPConn); ok && conn.LocalAddr().(*net.UDPAddr).IP.IsUnspecified() {
+		udp, err = newSourceConn(conn)
+		if err != nil {
+			_ = tcp.Close()
+			_ = conn.Close()
+			return nil, err
+		}
+	}
 	return &dnsListeners{tcp: tcp, udp: udp}, nil
 }
 

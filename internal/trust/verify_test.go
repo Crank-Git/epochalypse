@@ -263,3 +263,16 @@ func TestVerifyRejectsInfrastructureFromANonZoneKey(t *testing.T) {
 		})
 	}
 }
+
+func TestParseAnchorAcceptsTheBINDKeyFileLayout(t *testing.T) {
+	key, _ := keyPair(t)
+	for _, newline := range []string{"\n", "\r\n"} {
+		text := strings.Join([]string{"; This is a key-signing key, keyid 1, for " + zone, "; Created: 20261104120000", "", key.String(), ""}, newline)
+		if rr, err := ParseAnchor(text, zone); err != nil || rr.String() != key.String() {
+			t.Fatalf("a commented key file fails: %v", err)
+		}
+	}
+	if _, err := ParseAnchor(key.String()+" ; trailing", zone); err == nil {
+		t.Fatal("accepts a record with a trailing comment")
+	}
+}

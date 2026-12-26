@@ -23,6 +23,7 @@ ReadWritePaths=/var/lib/epochalypse
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 MemoryMax=512M
+Environment=GOMEMLIMIT=400MiB
 CPUQuota=100%
 TasksMax=128
 LimitNOFILE=4096

@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/Crank-Git/epochalypse/internal/authority"
 	"github.com/Crank-Git/epochalypse/internal/capsule"
@@ -127,7 +128,7 @@ func (c Config) validateLabHTTP() error {
 }
 
 func (c Config) validateWindows() error {
-	if err := c.windowLimits().Validate(); err != nil {
+	if err := errors.Join(c.windowLimits().Validate(), c.validateProductionOrigin()); err != nil {
 		return err
 	}
 	if (c.Zone == "") != (c.KeyFile == "") {
@@ -150,6 +151,14 @@ func (c Config) validateWindows() error {
 	return nil
 }
 
+// validateProductionOrigin applies without a zone, because the public origin carries owner credentials.
+func (c Config) validateProductionOrigin() error {
+	if c.Environment != "production" || c.Mode != "server" || c.LocalLab {
+		return nil
+	}
+	return c.validateProductionAuthority()
+}
+
 func (c Config) validateProductionAuthority() error {
 	if c.TLSCert == "" {
 		return fmt.Errorf("production authority requires an explicit external nameserver, TLS, and a non-lab zone")
@@ -162,7 +171,7 @@ func (c Config) validateProductionAuthority() error {
 		return fmt.Errorf("public URL must be an origin")
 	}
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), ".")) + "."
-	if host == c.Zone || strings.HasSuffix(host, "."+c.Zone) {
+	if c.Zone != "" && (host == c.Zone || strings.HasSuffix(host, "."+c.Zone)) {
 		return fmt.Errorf("administration and release discovery must use a host outside the experimental zone")
 	}
 	return nil

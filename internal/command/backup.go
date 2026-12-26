@@ -108,6 +108,9 @@ func createBackup(ctx context.Context, options backupOptions) (result backup.Arc
 		return result, err
 	}
 	defer func() { err = errors.Join(err, result.Close()) }()
+	if err = result.Validate(ctx, options.limits); err != nil {
+		return result, fmt.Errorf("the source fails the restore checks: %w", err)
+	}
 	err = backup.SealFile(ctx, options.output, result, recipient, options.limits)
 	return result, err
 }

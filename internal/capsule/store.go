@@ -137,6 +137,27 @@ func (s *Store) Get(id string) (Record, error) {
 	return record, err
 }
 
+// List returns the metadata of each retained capsule in identifier order.
+// It reads no content, because the retained objects can fill the complete byte quota.
+func (s *Store) List() ([]Manifest, error) {
+	manifests := []Manifest{}
+	err := s.db.View(func(tx *bolt.Tx) error {
+		bucket := tx.Bucket([]byte(installation.CapsulesBucket))
+		if bucket == nil {
+			return ErrIntegrity
+		}
+		return bucket.ForEach(func(id, data []byte) error {
+			manifest, err := decodeManifest(string(id), data)
+			manifests = append(manifests, manifest)
+			return err
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return manifests, nil
+}
+
 // Published returns an object only after owner publication.
 func (s *Store) Published(id string) (Record, error) {
 	record, err := s.Get(id)

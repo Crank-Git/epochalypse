@@ -6,6 +6,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -18,11 +19,10 @@ func (s *Store) RequireOwner(next http.Handler) http.Handler {
 			authorizationError(w, ErrCredentials)
 			return
 		}
-		now := s.webNow()
 		cookie, err := r.Cookie(cookieName)
 		if err == nil {
 			// Rejected request policies must not extend the session's idle deadline.
-			_, err = s.authenticateSession(cookie.Value, now, false)
+			_, err = s.authenticateSession(cookie.Value, s.webNow, false)
 		}
 		if err != nil {
 			authorizationError(w, err)
@@ -32,7 +32,7 @@ func (s *Store) RequireOwner(next http.Handler) http.Handler {
 			return
 		}
 		// Recheck durable state because recovery or revocation can follow the first check.
-		if _, err := s.Authenticate(cookie.Value, s.webNow()); err != nil {
+		if _, err := s.authenticateSession(cookie.Value, s.webNow, true); err != nil {
 			authorizationError(w, err)
 			return
 		}
@@ -43,8 +43,13 @@ func (s *Store) RequireOwner(next http.Handler) http.Handler {
 // RequireScope admits API tokens with the exact scope or authenticated owner sessions.
 // Mount the result inside the owner handler's TLS and response safeguards.
 func (s *Store) RequireScope(scope string, next http.Handler) http.Handler {
+	return s.RequireAnyScope(next, scope)
+}
+
+// RequireAnyScope admits API tokens with at least one of the scopes or authenticated owner sessions.
+func (s *Store) RequireAnyScope(next http.Handler, scopes ...string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !validScope(scope) {
+		if len(scopes) == 0 || slices.ContainsFunc(scopes, func(scope string) bool { return !validScope(scope) }) {
 			authorizationError(w, ErrScope)
 			return
 		}
@@ -57,7 +62,13 @@ func (s *Store) RequireScope(scope string, next http.Handler) http.Handler {
 			authorizationError(w, ErrCredentials)
 			return
 		}
-		if _, err := s.AuthenticateToken(strings.TrimLeft(value, " "), scope, time.Now()); err != nil {
+		var err error
+		for _, scope := range scopes {
+			if _, err = s.AuthenticateToken(strings.TrimLeft(value, " "), scope, time.Now()); !errors.Is(err, ErrScope) {
+				break
+			}
+		}
+		if err != nil {
 			authorizationError(w, err)
 			return
 		}

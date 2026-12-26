@@ -308,6 +308,9 @@ func (a Archive) manifest(limits Limits) ([]byte, error) {
 			return nil, errors.New("backup requires a SHA256 file digest")
 		}
 	}
+	if !completePaths(seen) {
+		return nil, errors.New("backup requires every main-service file")
+	}
 	return data, nil
 }
 
@@ -321,10 +324,23 @@ func (a Archive) validateMetadata() error {
 	if _, err := hex.DecodeString(a.Commit); err != nil {
 		return errors.New("backup requires a hexadecimal source commit")
 	}
-	if len(a.Files) != len(paths) {
-		return errors.New("backup requires every main-service file")
-	}
 	return nil
+}
+
+// keyPairs lists the only optional files. An installation has one pair for each configured zone.
+var keyPairs = [][2]string{{"keys/window.private", "keys/window.key"}, {"keys/countdown.private", "keys/countdown.key"}}
+
+func optionalPath(path string) bool {
+	return slices.ContainsFunc(keyPairs, func(pair [2]string) bool { return path == pair[0] || path == pair[1] })
+}
+
+func completePaths(seen map[string]bool) bool {
+	for _, path := range paths {
+		if !seen[path] && !optionalPath(path) {
+			return false
+		}
+	}
+	return !slices.ContainsFunc(keyPairs, func(pair [2]string) bool { return seen[pair[0]] != seen[pair[1]] })
 }
 
 type contextReader struct {

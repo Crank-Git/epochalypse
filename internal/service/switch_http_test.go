@@ -230,3 +230,25 @@ func TestSwitchHTTPReportsQuotaAndClosedStorage(t *testing.T) {
 		t.Fatalf("closed storage: %d", w.Code)
 	}
 }
+
+func TestSwitchHTTPDeletesAnUnarmedDraft(t *testing.T) {
+	h, token := newSwitchHTTP(t)
+	created := h.send(countdownRequest("POST", "/api/v1/switches", `{}`, token))
+	var record switches.Record
+	if err := json.Unmarshal(created.Body.Bytes(), &record); err != nil {
+		t.Fatal(err)
+	}
+	path, confirm := "/api/v1/switches/"+record.ID, `{"confirm":"`+record.ID+`"}`
+	for _, test := range []struct {
+		body, credential string
+		want             int
+	}{
+		{confirm, "", 401}, {confirm, h.bearer, 403}, {"", token, 400}, {`{"confirm":"yes"}`, token, 400}, {confirm, token, 204}, {confirm, token, 404},
+	} {
+		r := countdownRequest("DELETE", path, test.body, test.credential)
+		r.Header.Set("Content-Type", "application/json")
+		if w := h.send(r); w.Code != test.want {
+			t.Fatalf("body %s returns %d instead of %d: %s", test.body, w.Code, test.want, w.Body)
+		}
+	}
+}

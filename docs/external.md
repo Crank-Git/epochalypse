@@ -23,7 +23,6 @@ The complete descriptions appear in docs/specs/spec.md under Environments & conf
 - EPOCHALYPSE_MAX_UPLOAD_BYTES
 - EPOCHALYPSE_MAX_OBJECTS
 - EPOCHALYPSE_QUOTA_BYTES
-- EPOCHALYPSE_LOG_LEVEL
 
 ## Documentation and support
 

@@ -2,6 +2,7 @@ package installation
 
 import (
 	"errors"
+	"slices"
 
 	bolt "go.etcd.io/bbolt"
 )
@@ -37,7 +38,13 @@ func ValidateSnapshotLayout(tx *bolt.Tx) error {
 	}); err != nil {
 		return err
 	}
-	for _, name := range []string{WindowsBucket, ObservationsBucket, CapsulesBucket, CapsuleKeysBucket, CountdownsBucket, ConfigurationBucket} {
+	required := []string{CapsulesBucket, CapsuleKeysBucket, CountdownsBucket}
+	windows := []string{WindowsBucket, ObservationsBucket, ConfigurationBucket}
+	// A server without a window zone creates none of the window buckets.
+	if slices.ContainsFunc(windows, func(name string) bool { _, ok := seen[name]; return ok }) {
+		required = append(required, windows...)
+	}
+	for _, name := range required {
 		if _, ok := seen[name]; !ok {
 			return errors.New("snapshot omits a required bucket")
 		}

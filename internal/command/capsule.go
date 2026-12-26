@@ -52,7 +52,11 @@ func parseCapsuleFlags(args []string, stderr io.Writer) (capsuleFlags, error) {
 	flags.StringVar(&options.state, "state-dir", envDefault("EPOCHALYPSE_STATE_DIR", "var/state"), "State directory; stop the main server first")
 	flags.StringVar(&options.objects, "max-objects", envDefault("EPOCHALYPSE_MAX_OBJECTS", "100"), "Maximum retained content objects")
 	flags.StringVar(&options.bytes, "quota-bytes", envDefault("EPOCHALYPSE_QUOTA_BYTES", "1073741824"), "Maximum retained content bytes and pending reservations")
-	flags.IntVar(&options.limit, "plaintext-limit", capsule.DefaultPlaintextLimit, "Maximum plaintext bytes for new capsules")
+	limit, err := uploadLimit(capsule.DefaultPlaintextLimit)
+	if err != nil {
+		return options, err
+	}
+	flags.IntVar(&options.limit, "plaintext-limit", limit, "Maximum plaintext bytes for new capsules")
 	mode, kind := "", "text"
 	if args[1] == "create" {
 		flags.StringVar(&mode, "mode", "", "public, server-held, or tlock; preparation stays on this host")

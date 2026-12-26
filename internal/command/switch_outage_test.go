@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
-	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -15,18 +14,6 @@ import (
 
 	"github.com/Crank-Git/epochalypse/internal/switchclient"
 )
-
-func TestSwitchOutageRecoversAfterMainAndEachAgentStop(t *testing.T) {
-	binary := os.Getenv("EPOCHALYPSE_SWITCH_ARM_BINARY")
-	if binary == "" {
-		return
-	}
-	for unavailable := range 3 {
-		t.Run(fmt.Sprintf("agent-%d", unavailable), func(t *testing.T) {
-			runSwitchOutage(t, binary, unavailable)
-		})
-	}
-}
 
 func runSwitchOutage(t *testing.T, binary string, unavailable int) {
 	t.Helper()

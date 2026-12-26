@@ -21,6 +21,8 @@ func (a Archive) publish(ctx context.Context, destination string, uid, gid int) 
 	if !validIdentity(uid, gid) {
 		return errors.New("restore requires a numeric service identity")
 	}
+	// Dir and Base disagree about a path with a trailing slash.
+	destination = filepath.Clean(destination)
 	root, directory, err := publicationParent(destination)
 	if err != nil {
 		return err
@@ -99,6 +101,10 @@ func installFile(ctx context.Context, root *os.Root, file File, uid, gid int) (e
 func syncDirectories(root *os.Root, uid, gid int) error {
 	for _, path := range []string{"state/v1", "state", "config", "keys", "tls", "."} {
 		dir, err := root.Open(path)
+		// An installation without a DNS zone has no key directory.
+		if path == "keys" && errors.Is(err, os.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return fmt.Errorf("open restored directory: %w", err)
 		}

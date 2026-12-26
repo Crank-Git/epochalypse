@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/Crank-Git/epochalypse/internal/switchwire"
@@ -103,15 +104,12 @@ func validService(s Service) bool {
 // DomainIssues compares declarations without certifying physical independence.
 func (i Inventory) DomainIssues() []DomainIssue {
 	var issues []DomainIssue
-	for _, domain := range []string{"failure_domain", "provider", "region", "host", "network", "power"} {
+	for _, domain := range i.domains() {
 		values := map[string][]string{}
 		var order []string
 		for _, a := range i.Agents {
-			value := strings.TrimSpace(a.Domains[domain])
-			if domain == "failure_domain" {
-				value = strings.TrimSpace(a.FailureDomain)
-			}
-			if domain != "failure_domain" && value == "" {
+			value, declared := a.declaration(domain)
+			if domain != "failure_domain" && !declared {
 				continue
 			}
 			if value == "" || strings.EqualFold(value, "unknown") || strings.TrimSpace(a.Evidence) == "" {
@@ -131,6 +129,36 @@ func (i Inventory) DomainIssues() []DomainIssue {
 		}
 	}
 	return issues
+}
+
+// domains returns the documented dimensions and then each other declared dimension.
+// An operator can declare any dimension, so the report must not ignore an unknown name.
+func (i Inventory) domains() []string {
+	names := []string{"failure_domain", "provider", "region", "host", "network", "power"}
+	var other []string
+	for _, a := range i.Agents {
+		for name := range a.Domains {
+			if name = domainName(name); !slices.Contains(names, name) && !slices.Contains(other, name) {
+				other = append(other, name)
+			}
+		}
+	}
+	slices.Sort(other)
+	return append(names, other...)
+}
+
+func domainName(name string) string { return strings.ToLower(strings.TrimSpace(name)) }
+
+func (s Service) declaration(domain string) (string, bool) {
+	if domain == "failure_domain" {
+		return strings.TrimSpace(s.FailureDomain), true
+	}
+	for name, value := range s.Domains {
+		if value = strings.TrimSpace(value); domainName(name) == domain && value != "" {
+			return value, true
+		}
+	}
+	return "", false
 }
 
 func uniqueJSON(d *json.Decoder, depth int) error {

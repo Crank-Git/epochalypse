@@ -25,7 +25,11 @@ The optional `interval_seconds` and `grace_seconds` fields accept integer second
 ```
 
 `GET /api/v1/switches/{id}` returns the retained draft and status 200.
-Both routes require an owner session or an exact `switch:write` token over HTTPS.
+`DELETE /api/v1/switches/{id}` removes one unarmed draft and returns 204.
+Deletion requires the exact JSON body `{"confirm":"SWITCH_ID"}` with `Content-Type: application/json`.
+A switch with arm evidence returns 409 and remains, because its agents can still release content.
+Deletion removes only the local record. It stops no agent.
+These routes require an owner session or an exact `switch:write` token over HTTPS.
 Session mutations also require CSRF proof.
 The routes reject query parameters and bodies above 4096 bytes.
 Creation rejects malformed JSON, unknown fields, and invalid ranges.
@@ -47,9 +51,10 @@ Stop the main server before the CLI opens its state directory.
 ```sh
 epochalypse switch create --state-dir var/state --interval-seconds 86400 --grace-seconds 3600
 epochalypse switch status --state-dir var/state --id <id>
+epochalypse switch delete --state-dir var/state --id <id> --confirm <id>
 ```
 
-Both commands return the same JSON draft record.
+Each command returns the same JSON draft record.
 Creation without duration flags selects the defaults.
 These commands do not arm a switch.
 
@@ -79,7 +84,7 @@ An export error cannot prevent those requests. The journal retains the evidence 
 The JSON result contains each agent receipt and the public `evidence` object.
 The optional export contains only that public object.
 Import it on the owner switch page, or submit it to `POST /api/v1/switches/{id}/checkins`.
-This route requires the same owner authorization and CSRF proof as arm evidence.
+This route accepts an owner session with CSRF proof, a `switch:checkin` token, or a `switch:write` token.
 Its body limit is 65536 bytes. Unknown fields, invalid signatures, and evidence regressions return 400.
 The route returns 202 for incomplete receipts. It returns 200 only for three authenticated matching durable receipts.
 It sends no agent request and creates no owner signature.

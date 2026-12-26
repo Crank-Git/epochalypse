@@ -180,3 +180,33 @@ func TestRejectsWrongWrapperChainAndExcessiveKey(t *testing.T) {
 		t.Fatal("excessive key enters the buffer")
 	}
 }
+
+func TestVerifiedBeaconSurvivesARelayOutage(t *testing.T) {
+	key := [32]byte{42}
+	requested := time.Unix(1692806364, 0).UTC()
+	wrapped, err := WrapKey(key, requested)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := fixtureBeacon(t)
+	valid := relay.signature
+	source := RetainVerified(relay)
+	relay.signature = make([]byte, 48)
+	if _, err := wrapped.OpenKey(context.Background(), source, requested); !errors.Is(err, ErrIntegrity) {
+		t.Fatalf("forged signature: %v", err)
+	}
+	relay.signature = valid
+	if opened, err := wrapped.OpenKey(context.Background(), source, requested); err != nil || opened != key {
+		t.Fatalf("a forged signature blocks the valid one: %v", err)
+	}
+	relay.err = ErrUnavailable
+	if opened, err := wrapped.OpenKey(context.Background(), source, requested); err != nil || opened != key {
+		t.Fatalf("relay outage closes an opened capsule: %v", err)
+	}
+	if relay.calls != 2 {
+		t.Fatalf("a retained round makes a relay request: %d calls", relay.calls)
+	}
+	if _, err := source.Fetch(context.Background(), 1001); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("a retained round answers for another round: %v", err)
+	}
+}

@@ -12,6 +12,8 @@ services:
     pids_limit: 128
     restart: unless-stopped
     stop_grace_period: 30s
+    environment:
+      GOMEMLIMIT: 400MiB
     command: [server, --environment, production, --config, /config/main.json, --state-dir, /state, --http-addr, "0.0.0.0:8080", --dns-addr, "0.0.0.0:1053", --key-file, /keys/window.private, --countdown-key-file, /keys/countdown.private, --tls-cert, /tls/fullchain.pem, --tls-key, /tls/private.pem]
     volumes:
       - type: bind

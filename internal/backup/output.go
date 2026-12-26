@@ -16,6 +16,7 @@ func SealFile(ctx context.Context, destination string, archive Archive, recipien
 	if destination == "" {
 		return errors.New("backup requires a fresh output path")
 	}
+	destination = filepath.Clean(destination)
 	root, directory, err := publicationParent(destination)
 	if err != nil {
 		return err

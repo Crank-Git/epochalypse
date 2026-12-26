@@ -23,6 +23,7 @@ import (
 	"github.com/Crank-Git/epochalypse/internal/installation"
 	"github.com/Crank-Git/epochalypse/internal/owner"
 	"github.com/Crank-Git/epochalypse/internal/window"
+	bolt "go.etcd.io/bbolt"
 )
 
 func installationSource(t *testing.T) string {
@@ -186,5 +187,140 @@ func TestInstallRequiresMatchingExecutableCommit(t *testing.T) {
 	destination.Commit = strings.Repeat("b", 40)
 	if err := a.Install(context.Background(), destination, testLimits(t)); err == nil {
 		t.Fatal("restore accepts a different executable commit")
+	}
+}
+
+func TestRestoreAcceptsContentAboveTheCurrentUploadLimit(t *testing.T) {
+	a := installationArchive(t, func(root string) {
+		writeInstallationFile(t, root, "config/main.json", []byte(`{"version":1,"zone":"windows.example.","countdown_zone":"events.example.","nameserver":"ns.example.","public_url":"https://main.example","capsule_plaintext_limit":16}`))
+		store, err := capsule.Open(filepath.Join(root, "state"), installation.DefaultLimits(), 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now().UTC().Truncate(time.Second)
+		if _, err := store.Create(capsule.Input{Mode: capsule.ServerHeld, Kind: capsule.File, ReleaseAt: now.Add(time.Hour)}, bytes.NewReader(make([]byte, 64)), now); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if err := a.Install(context.Background(), restoreDestination(t, a), testLimits(t)); err != nil {
+		t.Fatalf("a lower upload limit blocks recovery of retained content: %v", err)
+	}
+}
+
+const windowsOnlySettings = `{"version":1,"zone":"windows.example.","nameserver":"ns.example.","public_url":"https://main.example"}`
+
+func removeZoneKeys(t *testing.T, root string, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		if err := os.Remove(filepath.Join(root, "keys", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestBackupAcceptsEachSupportedZoneShape(t *testing.T) {
+	windowKeys, countdownKeys := []string{"window.private", "window.key"}, []string{"countdown.private", "countdown.key"}
+	for _, test := range []struct {
+		name, settings string
+		remove         []string
+	}{
+		{"windows only", windowsOnlySettings, countdownKeys},
+		{"countdowns only", `{"version":1,"countdown_zone":"events.example.","nameserver":"ns.example.","public_url":"https://main.example"}`, windowKeys},
+		{"capsules only", `{"version":1,"public_url":"https://main.example"}`, append(windowKeys, countdownKeys...)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := installationSource(t)
+			writeInstallationFile(t, root, "config/main.json", []byte(test.settings))
+			removeZoneKeys(t, root, test.remove...)
+			if test.name != "windows only" {
+				removeWindowState(t, root)
+			}
+			limits := testLimits(t)
+			a, err := Snapshot(context.Background(), Source{Root: root, Commit: strings.Repeat("a", 40), MaxObjects: 100, QuotaBytes: 1 << 30}, limits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = a.Close() }()
+			if err := a.Validate(context.Background(), limits); err != nil {
+				t.Fatal(err)
+			}
+			opened := reopen(t, a)
+			if err := opened.Install(context.Background(), restoreDestination(t, opened), limits); err != nil {
+				t.Fatal(err)
+			}
+			if len(opened.Files) != len(paths)-len(test.remove) {
+				t.Fatalf("restored files: %d", len(opened.Files))
+			}
+		})
+	}
+}
+
+func reopen(t *testing.T, a Archive) Archive {
+	t.Helper()
+	identity, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var encrypted bytes.Buffer
+	if err := Seal(context.Background(), &encrypted, a, identity.Recipient(), testLimits(t)); err != nil {
+		t.Fatal(err)
+	}
+	opened, err := Open(context.Background(), &encrypted, identity, testLimits(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = opened.Close() })
+	return opened
+}
+
+func removeWindowState(t *testing.T, root string) {
+	t.Helper()
+	db, err := bolt.Open(filepath.Join(root, "state/v1/windows.db"), 0600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Update(func(tx *bolt.Tx) error {
+		for _, name := range []string{installation.WindowsBucket, installation.ObservationsBucket, installation.ConfigurationBucket} {
+			if err := tx.DeleteBucket([]byte(name)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBackupRejectsAnInstallationThatCannotStart(t *testing.T) {
+	for _, test := range []struct {
+		name, settings string
+		remove         []string
+	}{
+		{"half pair", windowsOnlySettings, []string{"countdown.key"}},
+		{"zone without keys", "", []string{"countdown.private", "countdown.key"}},
+		{"windows without a zone", `{"version":1,"public_url":"https://main.example"}`, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := installationSource(t)
+			if test.settings != "" {
+				writeInstallationFile(t, root, "config/main.json", []byte(test.settings))
+			}
+			removeZoneKeys(t, root, test.remove...)
+			limits := testLimits(t)
+			a, err := Snapshot(context.Background(), Source{Root: root, Commit: strings.Repeat("a", 40), MaxObjects: 100, QuotaBytes: 1 << 30}, limits)
+			if err == nil {
+				defer func() { _ = a.Close() }()
+				err = a.Validate(context.Background(), limits)
+			}
+			if err == nil {
+				t.Fatal("backup accepts an installation that cannot start")
+			}
+		})
 	}
 }

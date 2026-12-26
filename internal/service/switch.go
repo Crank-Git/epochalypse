@@ -8,10 +8,12 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/Crank-Git/epochalypse/internal/capsule"
 	"github.com/Crank-Git/epochalypse/internal/installation"
 	"github.com/Crank-Git/epochalypse/internal/owner"
 	"github.com/Crank-Git/epochalypse/internal/switches"
@@ -29,7 +31,7 @@ func (api *switchAPI) routes(mux *http.ServeMux, owners *owner.Store, lab bool) 
 		mux.Handle(path, owner.SecureHandler(lab, owners.RequireScope("switch:write", http.HandlerFunc(api.serve))))
 	}
 	mux.Handle("/api/v1/switches/{id}/arm", owner.SecureHandler(lab, owners.RequireScope("switch:write", http.HandlerFunc(api.armEvidence))))
-	mux.Handle("/api/v1/switches/{id}/checkins", owner.SecureHandler(lab, owners.RequireScope("switch:write", http.HandlerFunc(api.armEvidence))))
+	mux.Handle("/api/v1/switches/{id}/checkins", owner.SecureHandler(lab, owners.RequireAnyScope(http.HandlerFunc(api.armEvidence), "switch:checkin", "switch:write")))
 }
 
 func (api *switchAPI) armEvidence(w http.ResponseWriter, r *http.Request) {
@@ -121,9 +123,9 @@ func switchEvidenceBody(w http.ResponseWriter, r *http.Request, evidence any) er
 func (api *switchAPI) serve(w http.ResponseWriter, r *http.Request) {
 	method := "POST"
 	if r.PathValue("id") != "" {
-		method = "GET"
+		method = "GET, DELETE"
 	}
-	if (method == "POST" && r.Method != "POST") || (method != "POST" && r.Method != "GET") {
+	if !slices.Contains(strings.Split(method, ", "), r.Method) {
 		w.Header().Set("Allow", method)
 		switchError(w, 405, "method_not_allowed", "Use "+method+".")
 		return
@@ -167,6 +169,10 @@ func (api *switchAPI) work(w http.ResponseWriter, r *http.Request) {
 		api.create(w, r)
 		return
 	}
+	if r.Method == "DELETE" {
+		api.delete(w, r)
+		return
+	}
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1))
 	if err != nil || len(data) != 0 {
 		switchDomainError(w, switches.ErrInput)
@@ -178,6 +184,21 @@ func (api *switchAPI) work(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switchJSON(w, 200, switchRecordView(record))
+}
+
+func (api *switchAPI) delete(w http.ResponseWriter, r *http.Request) {
+	confirmation, err := deleteConfirmation(w, r)
+	if errors.Is(err, capsule.ErrInput) {
+		err = switches.ErrInput
+	}
+	if err == nil {
+		err = api.store.Delete(r.Context(), r.PathValue("id"), confirmation)
+	}
+	if err != nil {
+		switchDomainError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (api *switchAPI) create(w http.ResponseWriter, r *http.Request) {
@@ -241,6 +262,8 @@ func switchDomainError(w http.ResponseWriter, err error) {
 		switchError(w, 408, "request_timeout", "The switch request times out.")
 	case errors.Is(err, switches.ErrNotFound):
 		switchError(w, 404, "not_found", "The switch does not exist.")
+	case errors.Is(err, switches.ErrArmed):
+		switchError(w, 409, "conflict", "The switch has arm evidence. Delete only an unarmed draft.")
 	case errors.Is(err, installation.ErrQuota):
 		switchError(w, 409, "quota_exceeded", "The retained state quota is full.")
 	default:

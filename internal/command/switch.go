@@ -16,7 +16,7 @@ import (
 
 func runSwitch(args []string, stdout, stderr io.Writer) int {
 	if len(args) < 2 {
-		_, _ = fmt.Fprintln(stderr, "use switch create, prepare, status, arm, checkin, export, or recover")
+		_, _ = fmt.Fprintln(stderr, "use switch create, prepare, status, delete, arm, checkin, export, or recover")
 		return 2
 	}
 	switch args[1] {
@@ -30,13 +30,13 @@ func runSwitch(args []string, stdout, stderr io.Writer) int {
 		return runSwitchExport(args[2:], stdout, stderr)
 	case "recover":
 		return runSwitchRecover(args[2:], stdout, stderr)
-	case "create", "status":
+	case "create", "status", "delete":
 		if args[1] == "status" && usesClientJournal(args[2:]) {
 			return runSwitchJournalStatus(args[2:], stdout, stderr)
 		}
 		return runSwitchRecord(args, stdout, stderr)
 	default:
-		_, _ = fmt.Fprintln(stderr, "use switch create, prepare, status, arm, checkin, export, or recover")
+		_, _ = fmt.Fprintln(stderr, "use switch create, prepare, status, delete, arm, checkin, export, or recover")
 		return 2
 	}
 }
@@ -54,7 +54,7 @@ func runSwitchRecord(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("switch "+args[1], flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	state := flags.String("state-dir", envDefault("EPOCHALYPSE_STATE_DIR", "var/state"), "State directory; stop the main server first")
-	var id string
+	var id, confirm string
 	intervalSeconds := switches.DefaultIntervalSeconds
 	graceSeconds := switches.DefaultGraceSeconds
 	if args[1] == "create" {
@@ -63,11 +63,14 @@ func runSwitchRecord(args []string, stdout, stderr io.Writer) int {
 	} else {
 		flags.StringVar(&id, "id", "", "Switch identifier")
 	}
+	if args[1] == "delete" {
+		flags.StringVar(&confirm, "confirm", "", "Repeat the exact identifier; deletion stops no agent")
+	}
 	if err := flags.Parse(args[2:]); err != nil {
 		return 2
 	}
-	if flags.NArg() != 0 || (args[1] == "status" && id == "") {
-		_, _ = fmt.Fprintln(stderr, "provide switch fields with flags only")
+	if flags.NArg() != 0 || (args[1] != "create" && id == "") || (args[1] == "delete" && confirm != id) {
+		_, _ = fmt.Fprintln(stderr, "provide switch fields with flags only; repeat the identifier in --confirm to delete")
 		return 2
 	}
 	input := switches.Input{}
@@ -76,6 +79,9 @@ func runSwitchRecord(args []string, stdout, stderr io.Writer) int {
 		input.GraceSeconds = &graceSeconds
 	}
 	record, err := executeSwitch(*state, id, input, window.DefaultLimits())
+	if err == nil && args[1] == "delete" {
+		err = deleteSwitch(*state, id, confirm)
+	}
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1
@@ -84,6 +90,20 @@ func runSwitchRecord(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+func deleteSwitch(directory, id, confirm string) error {
+	db, err := installation.Open(directory, installation.DefaultLimits())
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+	store, err := switches.Attach(db)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = store.Close() }()
+	return store.Delete(context.Background(), id, confirm)
 }
 
 func executeSwitch(directory, id string, input switches.Input, limits window.Limits) (switches.Record, error) {

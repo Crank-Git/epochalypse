@@ -52,6 +52,10 @@ func (s *Store) ReserveRun(id string, targets []observation.Target, now time.Tim
 		return observation.Run{}, errors.New("resolver metadata exceeds the observation bound")
 	}
 	err = s.db.Update(func(tx *bolt.Tx) error {
+		// A deletion can commit after the first read. An orphan run blocks each later admission.
+		if tx.Bucket(windowBucket).Get([]byte(id)) == nil {
+			return ErrNotFound
+		}
 		if err := s.admits(tx, runReservation); err != nil {
 			return err
 		}

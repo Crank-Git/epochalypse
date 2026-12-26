@@ -71,28 +71,28 @@ func TestAuthenticatedInstallationRejectsMissingStage(t *testing.T) {
 
 func TestInstallationValidationRejectsLostStage(t *testing.T) {
 	a := installationArchive(t, nil)
-	settings, signer, err := a.validateConfiguration()
+	signer, err := a.validateConfiguration()
 	if err != nil {
 		t.Fatal(err)
 	}
 	a.stage = filepath.Join(t.TempDir(), "missing")
-	if err := a.validateInstallation(context.Background(), settings, signer); !errors.Is(err, os.ErrNotExist) {
+	if err := a.validateInstallation(context.Background(), signer); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("missing installation stage loses cause: %v", err)
 	}
 }
 
 func TestInstallationValidationCancelsDatabaseAuthentication(t *testing.T) {
 	a := installationArchive(t, nil)
-	settings, signer, err := a.validateConfiguration()
+	signer, err := a.validateConfiguration()
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := a.validateInstallation(ctx, settings, signer); !errors.Is(err, context.Canceled) {
+	if err := a.validateInstallation(ctx, signer); !errors.Is(err, context.Canceled) {
 		t.Fatalf("database authentication loses cancellation: %v", err)
 	}
-	if err := a.validateInstallation(context.Background(), settings, signer); err != nil {
+	if err := a.validateInstallation(context.Background(), signer); err != nil {
 		t.Fatalf("cancelled database authentication retains its lock: %v", err)
 	}
 }

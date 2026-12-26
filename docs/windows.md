@@ -72,6 +72,15 @@ Errors use `{error:{code,message,fields,request_id}}`.
 | 426 | Owner access requires HTTPS. |
 | 503 | The signer or store is unavailable. |
 
+## Deletion
+
+`DELETE /api/v1/windows/{id}` removes one window and its observation runs. It releases their quota charges.
+Send the exact JSON body `{"confirm":"WINDOW_ID"}` with the owner session and CSRF proof.
+A successful deletion returns 204. An invalid confirmation returns 400. A missing window returns 404.
+The authority stops the publication of the deleted records immediately. Resolvers can retain cached copies.
+Public copies and backups remain outside owner control.
+The API deletes no single run. A completed run remains evidence until the owner deletes its window.
+
 ## Local CLI
 
 Stop the main process before a local window command.
@@ -88,9 +97,14 @@ epochalypse window create \
 epochalypse window inspect \
   --state-dir var/state --zone windows.example.net. \
   --key-file /protected/window.private --id "$WINDOW_ID"
+
+epochalypse window delete \
+  --state-dir var/state --zone windows.example.net. \
+  --key-file /protected/window.private --id "$WINDOW_ID" --confirm "$WINDOW_ID"
 ```
 
-Both commands print public JSON and require host access to the state and key files.
+Each command prints public JSON and requires host access to the state and key files.
+Deletion prints the removed window.
 Inspection verifies the stored records. It retains expired records and the original signature.
 
 ## Retention limits
@@ -136,6 +150,7 @@ Issues #9 through #11 retain observation routes, public pages, and trust diagnos
 It returns the response and the final transport without an interpretation of validation flags.
 Observation and diagnostic CLIs use this network path while the main process owns the database.
 `Store.Revision` and `Snapshot` support an ephemeral authority cache. The revision is not a recovery or observation sequence.
+The revision counts window creations and deletions only. The SOA serial publishes it, so it reveals no private write.
 
 ## Authority behavior
 
@@ -153,6 +168,8 @@ The listener refuses recursion, zone transfers, ANY queries, and names outside t
 TCP permits 64 active clients and 64 queries per connection.
 Each connection operation has a one-second deadline. Shutdown closes active clients before the store closes.
 UDP responses respect the request limit up to 1232 bytes. Truncation requires an explicit TCP retry.
+Each UDP response leaves from the address that received its query, including on a listener for all addresses.
+Each response to an EDNS query contains an OPT record. An EDNS version above zero receives BADVERS.
 
 Question labels support wire bytes 33 through 126, except literal dots and backslashes inside a label.
 The wire guard checks these bytes before the adapter decodes the name.
@@ -199,7 +216,8 @@ The page uses only local assets. Owner routes retain their existing stricter con
 Run the check while the main process serves DNS. The check requires no private key or database access.
 Obtain the public anchor through a trusted operator channel before the check.
 The anchor file contains one algorithm 13 DNSKEY or one SHA-256 DS record for the experimental zone.
-Use one record on one line. Directives, comments, and record groups are invalid.
+Use one record on one line. The check skips blank lines and lines that start with a semicolon.
+This accepts the public key file that BIND writes. Directives, trailing comments, and record groups are invalid.
 
 ```sh
 epochalypse lab verify --zone windows.example.net. \

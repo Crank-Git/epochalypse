@@ -2,12 +2,14 @@ package command
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
 	"slices"
+	"strconv"
 	"syscall"
 
 	"github.com/Crank-Git/epochalypse/internal/service"
@@ -71,6 +73,19 @@ func envDefault(name, fallback string) string {
 	return fallback
 }
 
+// uploadLimit lets the environment override the fallback, as it does for the other process settings.
+func uploadLimit(fallback int) (int, error) {
+	value, ok := os.LookupEnv("EPOCHALYPSE_MAX_UPLOAD_BYTES")
+	if !ok {
+		return fallback, nil
+	}
+	limit, err := strconv.Atoi(value)
+	if err != nil || limit < 1 {
+		return 0, errors.New("EPOCHALYPSE_MAX_UPLOAD_BYTES requires a positive whole number of bytes")
+	}
+	return limit, nil
+}
+
 func runService(ctx context.Context, args []string, stderr io.Writer) int {
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -123,7 +138,11 @@ func runService(ctx context.Context, args []string, stderr io.Writer) int {
 		config.PublicURL = settings.PublicURL
 	}
 	config.Resolvers = settings.Resolvers
-	config.CapsulePlaintextLimit = settings.CapsulePlaintextLimit
+	config.CapsulePlaintextLimit, err = uploadLimit(settings.CapsulePlaintextLimit)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
+		return 2
+	}
 	if err := service.Serve(ctx, config, func(service.Addresses) {}); err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1

@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/Crank-Git/epochalypse/internal/capsule"
@@ -41,6 +42,15 @@ func (a Archive) Install(ctx context.Context, destination Destination, limits Li
 	if destination.Path == "" || !validIdentity(destination.UID, destination.GID) {
 		return errors.New("restore requires a fresh destination and numeric service identity")
 	}
+	if err := a.Validate(ctx, limits); err != nil {
+		return err
+	}
+	return a.publish(ctx, destination.Path, destination.UID, destination.GID)
+}
+
+// Validate applies every content check of a restore to the private staged files.
+// A backup must pass it too, because the source can be absent when a restore reports the failure.
+func (a Archive) Validate(ctx context.Context, limits Limits) error {
 	if _, err := a.manifest(limits); err != nil {
 		return err
 	}
@@ -50,14 +60,11 @@ func (a Archive) Install(ctx context.Context, destination Destination, limits Li
 	if err := a.validateFiles(ctx); err != nil {
 		return err
 	}
-	settings, signer, err := a.validateConfiguration()
+	signer, err := a.validateConfiguration()
 	if err != nil {
 		return err
 	}
-	if err := a.validateInstallation(ctx, settings, signer); err != nil {
-		return err
-	}
-	return a.publish(ctx, destination.Path, destination.UID, destination.GID)
+	return a.validateInstallation(ctx, signer)
 }
 
 func (a Archive) validateFiles(ctx context.Context) error {
@@ -87,45 +94,64 @@ func (a Archive) validateFiles(ctx context.Context) error {
 	return nil
 }
 
-func (a Archive) validateConfiguration() (service.Settings, *window.Signer, error) {
+func (a Archive) validateConfiguration() (*window.Signer, error) {
 	settings, err := service.ReadSettings(filepath.Join(a.stage, "config/main.json"))
 	if err != nil {
-		return settings, nil, errors.New("restore requires supported main configuration")
+		return nil, errors.New("restore requires supported main configuration")
 	}
-	config := service.Config{Mode: "server", Environment: "lab", HTTPAddr: "127.0.0.1:8080", DNSAddr: "127.0.0.1:1053", StateDir: filepath.Join(a.stage, "state"), Zone: settings.Zone, CountdownZone: settings.CountdownZone, NameServer: settings.NameServer, PublicURL: settings.PublicURL, Resolvers: settings.Resolvers, CapsulePlaintextLimit: settings.CapsulePlaintextLimit, TLSCert: filepath.Join(a.stage, "tls/fullchain.pem"), TLSKey: filepath.Join(a.stage, "tls/private.pem"), KeyFile: filepath.Join(a.stage, "keys/window.private"), CountdownKeyFile: filepath.Join(a.stage, "keys/countdown.private")}
+	config := service.Config{Mode: "server", Environment: "lab", HTTPAddr: "127.0.0.1:8080", DNSAddr: "127.0.0.1:1053", StateDir: filepath.Join(a.stage, "state"), Zone: settings.Zone, CountdownZone: settings.CountdownZone, NameServer: settings.NameServer, PublicURL: settings.PublicURL, Resolvers: settings.Resolvers, CapsulePlaintextLimit: settings.CapsulePlaintextLimit, TLSCert: filepath.Join(a.stage, "tls/fullchain.pem"), TLSKey: filepath.Join(a.stage, "tls/private.pem"), KeyFile: a.zoneKeyFile(settings.Zone, "keys/window.private"), CountdownKeyFile: a.zoneKeyFile(settings.CountdownZone, "keys/countdown.private")}
 	if config.Validate() != nil {
-		return settings, nil, errors.New("restore requires valid main configuration")
+		return nil, errors.New("restore requires valid main configuration")
 	}
-	signer, err := window.LoadSigner(settings.Zone, config.KeyFile)
-	if err != nil {
-		return settings, nil, errors.New("restore requires the original window key pair")
-	}
-	other, err := countdown.LoadSigner(settings.CountdownZone, config.CountdownKeyFile)
-	if err != nil {
-		return settings, nil, errors.New("restore requires the separate countdown key pair")
-	}
-	pair, err := tls.LoadX509KeyPair(config.TLSCert, config.TLSKey)
-	if err != nil {
-		return settings, nil, errors.New("restore requires a matching TLS certificate and key")
-	}
-	windowKey, countdownKey := signer.PublicKey().PublicKey, other.PublicKey().PublicKey
-	if windowKey == countdownKey {
-		return settings, nil, errors.New("restore requires separate DNSSEC keys")
-	}
-	if public, ok := pair.Leaf.PublicKey.(*ecdsa.PublicKey); ok {
-		point, err := public.Bytes()
+	var signer *window.Signer
+	var zoneKeys []string
+	if config.Zone != "" {
+		signer, err = window.LoadSigner(config.Zone, config.KeyFile)
 		if err != nil {
-			return settings, nil, errors.New("restore requires a supported TLS public key")
+			return nil, errors.New("restore requires the original window key pair")
 		}
-		encoded := base64.StdEncoding.EncodeToString(point[1:])
-		if encoded == windowKey || encoded == countdownKey {
-			return settings, nil, errors.New("restore requires a separate TLS key")
-		}
+		zoneKeys = append(zoneKeys, signer.PublicKey().PublicKey)
 	}
-	return settings, signer, nil
+	if config.CountdownZone != "" {
+		other, err := countdown.LoadSigner(config.CountdownZone, config.CountdownKeyFile)
+		if err != nil {
+			return nil, errors.New("restore requires the separate countdown key pair")
+		}
+		if slices.Contains(zoneKeys, other.PublicKey().PublicKey) {
+			return nil, errors.New("restore requires separate DNSSEC keys")
+		}
+		zoneKeys = append(zoneKeys, other.PublicKey().PublicKey)
+	}
+	return signer, validateTLSKey(config, zoneKeys)
 }
 
-func (a Archive) validateInstallation(ctx context.Context, settings service.Settings, signer *window.Signer) (err error) {
+func (a Archive) zoneKeyFile(zone, path string) string {
+	if zone == "" {
+		return ""
+	}
+	return filepath.Join(a.stage, path)
+}
+
+func validateTLSKey(config service.Config, zoneKeys []string) error {
+	pair, err := tls.LoadX509KeyPair(config.TLSCert, config.TLSKey)
+	if err != nil {
+		return errors.New("restore requires a matching TLS certificate and key")
+	}
+	public, ok := pair.Leaf.PublicKey.(*ecdsa.PublicKey)
+	if !ok {
+		return nil
+	}
+	point, err := public.Bytes()
+	if err != nil {
+		return errors.New("restore requires a supported TLS public key")
+	}
+	if slices.Contains(zoneKeys, base64.StdEncoding.EncodeToString(point[1:])) {
+		return errors.New("restore requires a separate TLS key")
+	}
+	return nil
+}
+
+func (a Archive) validateInstallation(ctx context.Context, signer *window.Signer) (err error) {
 	file := File{}
 	for _, item := range a.Files {
 		if item.Path == "state/v1/windows.db" {
@@ -156,10 +182,20 @@ func (a Archive) validateInstallation(ctx context.Context, settings service.Sett
 		return fmt.Errorf("open authenticated installation database: %w", err)
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
-	return db.View(func(tx *bolt.Tx) error { return a.validateDomains(ctx, tx, settings, signer) })
+	return db.View(func(tx *bolt.Tx) error { return a.validateDomains(ctx, tx, signer) })
 }
 
-func (a Archive) validateDomains(ctx context.Context, tx *bolt.Tx, settings service.Settings, signer *window.Signer) error {
+func validateWindows(tx *bolt.Tx, signer *window.Signer, limits installation.Limits) error {
+	if signer != nil {
+		return window.ValidateSnapshot(tx, signer, limits)
+	}
+	if tx.Bucket([]byte(installation.ConfigurationBucket)) != nil {
+		return errors.New("restore requires the window zone of the retained windows")
+	}
+	return nil
+}
+
+func (a Archive) validateDomains(ctx context.Context, tx *bolt.Tx, signer *window.Signer) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -170,14 +206,10 @@ func (a Archive) validateDomains(ctx context.Context, tx *bolt.Tx, settings serv
 	if err := (&installation.Store{Limits: limits}).Admit(tx, 0, 0); err != nil {
 		return err
 	}
-	if err := window.ValidateSnapshot(tx, signer, limits); err != nil {
+	if err := validateWindows(tx, signer, limits); err != nil {
 		return err
 	}
-	plaintextLimit := settings.CapsulePlaintextLimit
-	if plaintextLimit == 0 {
-		plaintextLimit = capsule.DefaultPlaintextLimit
-	}
-	if err := capsule.ValidateSnapshot(tx, plaintextLimit); err != nil {
+	if err := capsule.ValidateSnapshot(tx); err != nil {
 		return err
 	}
 	if err := countdown.ValidateSnapshot(tx); err != nil {

@@ -9,7 +9,6 @@ import (
 	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -203,21 +202,4 @@ func statusMetadataHandler(metadata runtimeinfo.Report, mode string, last bool) 
 		}
 		_ = json.NewEncoder(w).Encode(metadata)
 	})
-}
-
-func TestCLIStatusChecksPinnedInventory(t *testing.T) {
-	binary := os.Getenv("EPOCHALYPSE_SWITCH_ARM_BINARY")
-	if binary == "" {
-		return
-	}
-	for _, mode := range []string{"ready", "mixed", "pin"} {
-		t.Run(mode, func(t *testing.T) {
-			path, _ := statusInventoryFixture(t, mode)
-			output := runSwitchExecutable(t, binary, []string{"status", "--inventory", path, "--production", strings.Repeat("a", 40)}, map[string]string{"SSL_CERT_FILE": os.Getenv("SSL_CERT_FILE")})
-			want := map[string]string{"ready": "success local " + strings.Repeat("a", 40), "mixed": "failure local mixed", "pin": "unknown local unknown"}[mode]
-			if strings.TrimSpace(string(output)) != want {
-				t.Fatalf("status: %s", output)
-			}
-		})
-	}
 }

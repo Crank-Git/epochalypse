@@ -80,10 +80,10 @@ func sessionKey(token string) ([]byte, error) {
 // Authenticate returns the owner ID and renews the idle deadline.
 // The caller supplies its trusted clock value. Expired sessions return ErrCredentials.
 func (s *Store) Authenticate(token string, now time.Time) (string, error) {
-	return s.authenticateSession(token, now, true)
+	return s.authenticateSession(token, func() time.Time { return now }, true)
 }
 
-func (s *Store) authenticateSession(token string, now time.Time, renew bool) (string, error) {
+func (s *Store) authenticateSession(token string, clock func() time.Time, renew bool) (string, error) {
 	key, err := sessionKey(token)
 	if err != nil {
 		return "", err
@@ -91,6 +91,8 @@ func (s *Store) authenticateSession(token string, now time.Time, renew bool) (st
 	var record session
 	rejected := false
 	err = s.db.Update(func(tx *bolt.Tx) error {
+		// The write lock orders these clock reads. An earlier read can follow a later renewal and look like a rollback.
+		now := clock()
 		bucket := tx.Bucket(sessionBucket)
 		data := bucket.Get(key)
 		if data == nil {

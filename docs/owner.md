@@ -174,6 +174,7 @@ Runtime and deployment verification remain required before production switch use
 Agent health is `unavailable` because this summary has no verified agent observations.
 These states do not claim that an agent is healthy or that content has released.
 Use the dedicated feature pages and APIs to inspect retained objects.
+The capsule page lists each retained capsule, so the owner can manage it after a reload.
 
 ## Audit events
 

@@ -75,8 +75,9 @@ func (j *Jobs) execute(run observation.Run) {
 	for i, target := range j.targets {
 		results[i] = j.query(j.ctx, run.Name, target)
 	}
-	if _, err := j.store.CompleteRun(run.WindowID, run.ID, results, time.Now()); err != nil {
-		// A failed durable completion must remain unavailable until recovery.
+	if _, err := j.store.CompleteRun(run.WindowID, run.ID, results, time.Now()); err != nil && !errors.Is(err, window.ErrNotFound) {
+		// The owner can delete a window during its run. That run needs no result.
+		// Each other failed durable completion must remain unavailable until recovery.
 		j.mu.Lock()
 		j.failed = true
 		j.cancel()

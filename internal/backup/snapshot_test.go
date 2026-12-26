@@ -286,7 +286,7 @@ func TestSnapshotRemovesPartialCopiesAfterCancellation(t *testing.T) {
 	defer cancel()
 	triggered := false
 	controlled := &boundaryCancellation{Context: ctx, atBoundary: func() {
-		files, err := filepath.Glob(filepath.Join(limits.TempDir, "*", "file-*"))
+		files, err := filepath.Glob(filepath.Join(limits.TempDir, "*", paths[0]))
 		if err == nil && len(files) > 0 {
 			triggered = true
 			cancel()

@@ -246,3 +246,21 @@ func TestWebTokenListRequiresTheOwnerAndOmitsCredentials(t *testing.T) {
 		}
 	}
 }
+
+func TestAnyScopeAdmitsEachListedScopeOnly(t *testing.T) {
+	s := sessionStore(t)
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+	for scope, status := range map[string]int{"switch:checkin": 204, "switch:write": 204, "read": 403} {
+		grant, err := s.CreateToken(TokenRequest{"automation", []string{scope}, time.Now().Add(time.Hour)}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest("POST", "/resource", nil)
+		r.Header.Set("Authorization", "Bearer "+grant.Token)
+		w := httptest.NewRecorder()
+		s.RequireAnyScope(next, "switch:checkin", "switch:write").ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("scope %s returns %d", scope, w.Code)
+		}
+	}
+}

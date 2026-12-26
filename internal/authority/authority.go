@@ -24,6 +24,9 @@ type Authority struct {
 	cache            *snapshot
 }
 
+// maxUDPSize avoids IP fragmentation on common paths.
+const maxUDPSize = 1232
+
 // question contains one accepted query with a canonical name.
 type question struct {
 	name   string
@@ -88,6 +91,14 @@ func (a *Authority) Packet(data []byte, udp bool, now time.Time) []byte {
 		return headerError(data, dns.RcodeFormatError)
 	}
 	reply := dnsutil.SetReply(new(dns.Msg), request)
+	// The library reports a size of at least 512 for each request with an OPT record, and RFC 6891 then requires one in the reply.
+	if request.UDPSize > 0 {
+		reply.UDPSize = maxUDPSize
+	}
+	if request.Version > 0 {
+		reply.Rcode = dns.RcodeBadVers
+		return wire(reply)
+	}
 	if !a.accepts(request) {
 		reply.Rcode = dns.RcodeRefused
 		return wire(reply)
@@ -99,8 +110,7 @@ func (a *Authority) Packet(data []byte, udp bool, now time.Time) []byte {
 		return wire(reply)
 	}
 	reply.Authoritative = true
-	reply.UDPSize = min(max(request.UDPSize, 512), 1232)
-	if udp && reply.Len() > int(reply.UDPSize) {
+	if udp && reply.Len() > int(min(max(request.UDPSize, dns.MinMsgSize), maxUDPSize)) {
 		dnsutil.Truncate(reply)
 	}
 	return wire(reply)

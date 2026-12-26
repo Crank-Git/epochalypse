@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Crank-Git/epochalypse/internal/capsule"
 	"github.com/Crank-Git/epochalypse/internal/owner"
 	"github.com/Crank-Git/epochalypse/internal/window"
 )
@@ -44,6 +45,26 @@ func windowHandler(store *window.Store, now func() time.Time) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(record)
+	})
+	mux.HandleFunc("DELETE /api/v1/windows/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if store == nil {
+			observationUnavailable(w)
+			return
+		}
+		confirmation, err := deleteConfirmation(w, r)
+		if err == nil {
+			err = store.Delete(r.Context(), r.PathValue("id"), confirmation)
+		}
+		switch {
+		case err == nil:
+			w.WriteHeader(http.StatusNoContent)
+		case errors.Is(err, window.ErrConfirmation), errors.Is(err, capsule.ErrInput):
+			owner.APIError(w, 400, "invalid_request", "Repeat the exact window identifier in the confirm field.", map[string]string{})
+		case errors.Is(err, window.ErrNotFound):
+			observationError(w, err)
+		default:
+			observationUnavailable(w)
+		}
 	})
 	return mux
 }

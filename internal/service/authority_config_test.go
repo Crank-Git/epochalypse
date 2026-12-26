@@ -57,3 +57,21 @@ func TestLabClassificationPreservesTheTLSAndLoopbackGuards(t *testing.T) {
 		}
 	}
 }
+
+func TestProductionServerRequiresASecureOriginWithoutAZone(t *testing.T) {
+	valid := Config{Mode: "server", Environment: "production", HTTPAddr: "127.0.0.1:8080", StateDir: "state", PublicURL: "https://main.example", TLSCert: "tls.crt", TLSKey: "tls.key"}
+	if err := valid.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*Config){
+		"plaintext origin": func(c *Config) { c.PublicURL = "http://main.example" },
+		"absent origin":    func(c *Config) { c.PublicURL = "" },
+		"absent TLS":       func(c *Config) { c.TLSCert, c.TLSKey = "", "" },
+	} {
+		config := valid
+		change(&config)
+		if err := config.Validate(); err == nil {
+			t.Fatalf("production accepts %s", name)
+		}
+	}
+}
