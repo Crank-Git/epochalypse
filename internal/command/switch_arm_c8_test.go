@@ -19,7 +19,7 @@ func TestExecuteArmRejectsInvalidRetainedIntent(t *testing.T) {
 		t.Fatal(err)
 	}
 	inputs := armInputs{plan: plan, key: key, id: frame.State.Switch}
-	updated, _, armErr, operationErr := executeArm(nil, record, inputs, options.bundlePath)
+	updated, _, armErr, operationErr := executeArm(nil, record, inputs, nil, options.bundlePath)
 	if operationErr == nil || armErr != nil || updated.State != record.State || updated.Arm != record.Arm {
 		t.Fatalf("invalid retained intent was not rejected unchanged: state=%s armErr=%v operationErr=%v", updated.State, armErr, operationErr)
 	}

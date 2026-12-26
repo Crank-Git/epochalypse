@@ -23,6 +23,7 @@ var writeBundleFile = func(_ string, file *os.File, data []byte) error {
 }
 var syncBundleFile = func(_ string, file *os.File) error { return file.Sync() }
 var closeBundleFile = func(_ string, file *os.File) error { return file.Close() }
+var linkBundleFile = os.Link
 
 // Bundle retains public enrollment, encrypted content, and prepared receipts.
 type Bundle struct {
@@ -102,25 +103,12 @@ func persistExact(path string, data []byte) error {
 	if len(data) > maxBundleBytes {
 		return errors.New("owner intent exceeds limit")
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- The owner chooses the local export path.
-	existing := errors.Is(err, os.ErrExist)
-	if existing {
-		if err := verifyExactFile(path, data); err != nil {
-			return err
-		}
-		// Exact bytes can survive a failed sync. A retry must establish durability again.
-		f, err = os.OpenFile(path, os.O_RDWR, 0) // #nosec G304 -- The owner chooses the verified local export path.
+	persist := resyncExact
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		persist = publishExact
 	}
-	if err != nil {
-		return fmt.Errorf("create recovery bundle: %w", err)
-	}
-	var writeErr error
-	if !existing {
-		writeErr = writeBundleFile(path, f, data)
-	}
-	err = errors.Join(writeErr, syncBundleFile(path, f), closeBundleFile(path, f))
-	if err != nil {
-		return fmt.Errorf("persist recovery bundle: %w", err)
+	if err := persist(path, data); err != nil {
+		return fmt.Errorf("persist %s: %w", path, err)
 	}
 	directory, err := os.Open(filepath.Dir(path))
 	if err != nil {
@@ -130,6 +118,37 @@ func persistExact(path string, data []byte) error {
 		return err
 	}
 	return verifyExactFile(path, data)
+}
+
+// publishExact exposes only complete and synchronized bytes under the final name.
+// A torn file under that name would block every later retry.
+func publishExact(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".epochalypse-intent-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(f.Name()) }()
+	if err := errors.Join(writeBundleFile(path, f, data), syncBundleFile(path, f), closeBundleFile(path, f)); err != nil {
+		return err
+	}
+	err = linkBundleFile(f.Name(), path)
+	if err == nil || errors.Is(err, os.ErrExist) {
+		return err
+	}
+	// A removable volume can lack hard links. The caller finds no file at this path.
+	return os.Rename(f.Name(), path)
+}
+
+// resyncExact establishes durability again, because exact bytes can survive a failed sync.
+func resyncExact(path string, data []byte) error {
+	if err := verifyExactFile(path, data); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_RDWR, 0) // #nosec G304 -- The owner chooses the verified local export path.
+	if err != nil {
+		return err
+	}
+	return errors.Join(syncBundleFile(path, f), closeBundleFile(path, f))
 }
 
 func verifyExactFile(path string, expected []byte) error {
@@ -157,7 +176,7 @@ func verifyExactFile(path string, expected []byte) error {
 		return err
 	}
 	if !bytes.Equal(data, expected) {
-		return errors.New("existing recovery bundle differs from prepared content")
+		return errors.New("the existing file differs from the prepared content")
 	}
 	return nil
 }

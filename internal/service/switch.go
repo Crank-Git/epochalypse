@@ -23,6 +23,8 @@ type switchAPI struct {
 	store *switches.Store
 	now   func() time.Time
 	slots chan struct{}
+	// production refuses new switch authority until the maintainer accepts production use.
+	production bool
 }
 
 func (api *switchAPI) routes(mux *http.ServeMux, owners *owner.Store, lab bool) {
@@ -51,6 +53,11 @@ func (api *switchAPI) armEvidence(w http.ResponseWriter, r *http.Request) {
 		switchDomainError(w, switches.ErrUnavailable)
 		return
 	}
+	// Check-in evidence stays available, because it belongs to existing authority.
+	if api.production && strings.HasSuffix(r.URL.Path, "/arm") {
+		switchDomainError(w, errProductionSwitch)
+		return
+	}
 	select {
 	case api.slots <- struct{}{}:
 		defer func() { <-api.slots }()
@@ -67,8 +74,10 @@ func (api *switchAPI) armEvidence(w http.ResponseWriter, r *http.Request) {
 	if record.State == switches.StateArmed {
 		status = http.StatusOK
 	}
-	switchJSON(w, status, switchRecordView(record))
+	switchJSON(w, status, api.view(record))
 }
+
+var errProductionSwitch = errors.New("production switch use is disabled")
 
 func (api *switchAPI) observeEvidence(w http.ResponseWriter, r *http.Request) (switches.Record, error) {
 	if strings.HasSuffix(r.URL.Path, "/checkins") {
@@ -85,11 +94,17 @@ func (api *switchAPI) observeEvidence(w http.ResponseWriter, r *http.Request) (s
 	return api.store.ObserveArm(r.Context(), r.PathValue("id"), evidence)
 }
 
-func switchRecordView(record switches.Record) any {
-	return struct {
-		switches.Record
-		Status *switches.RenewalStatus `json:"renewal_status,omitempty"`
-	}{Record: record, Status: record.RenewalStatus()}
+type switchView struct {
+	switches.Record
+	Status  *switches.RenewalStatus `json:"renewal_status,omitempty"`
+	Release *switches.ReleaseStatus `json:"release_status,omitempty"`
+}
+
+// Passed reports that the retained evidence permits a release.
+func (v switchView) Passed() bool { return v.Release != nil && v.Release.Passed }
+
+func (api *switchAPI) view(record switches.Record) switchView {
+	return switchView{Record: record, Status: record.RenewalStatus(), Release: record.ReleaseStatus(api.now())}
 }
 
 func switchArmBody(w http.ResponseWriter, r *http.Request) (switches.ArmEvidence, error) {
@@ -183,7 +198,7 @@ func (api *switchAPI) work(w http.ResponseWriter, r *http.Request) {
 		switchDomainError(w, err)
 		return
 	}
-	switchJSON(w, 200, switchRecordView(record))
+	switchJSON(w, 200, api.view(record))
 }
 
 func (api *switchAPI) delete(w http.ResponseWriter, r *http.Request) {
@@ -202,6 +217,10 @@ func (api *switchAPI) delete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *switchAPI) create(w http.ResponseWriter, r *http.Request) {
+	if api.production {
+		switchDomainError(w, errProductionSwitch)
+		return
+	}
 	input, err := switchBody(w, r)
 	if err != nil {
 		switchDomainError(w, err)
@@ -260,6 +279,8 @@ func switchDomainError(w http.ResponseWriter, err error) {
 		switchError(w, 413, "request_too_large", "The switch request exceeds its byte limit.")
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		switchError(w, 408, "request_timeout", "The switch request times out.")
+	case errors.Is(err, errProductionSwitch):
+		switchError(w, 403, "production_disabled", "Production switch use is disabled. Existing switches remain available.")
 	case errors.Is(err, switches.ErrNotFound):
 		switchError(w, 404, "not_found", "The switch does not exist.")
 	case errors.Is(err, switches.ErrArmed):
@@ -267,6 +288,7 @@ func switchDomainError(w http.ResponseWriter, err error) {
 	case errors.Is(err, installation.ErrQuota):
 		switchError(w, 409, "quota_exceeded", "The retained state quota is full.")
 	default:
+		owner.LogFault(w, err)
 		switchError(w, 503, "unavailable", "The switch service is unavailable.")
 	}
 }

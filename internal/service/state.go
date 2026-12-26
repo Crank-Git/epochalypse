@@ -19,6 +19,7 @@ type mainState struct {
 	switches           *switches.Store
 	switchSlots        chan struct{}
 	owner              *owner.Store
+	production         bool
 	content            *installation.Store
 	capsules           *capsule.Store
 	capsuleSlots       chan struct{}
@@ -38,7 +39,7 @@ func openMainState(config Config) (*mainState, error) {
 	if err != nil {
 		return nil, err
 	}
-	state := &mainState{owner: owners, directSlots: make(chan struct{}, 4), capsuleSlots: make(chan struct{}, 4)}
+	state := &mainState{owner: owners, production: config.Environment == "production", directSlots: make(chan struct{}, 4), capsuleSlots: make(chan struct{}, 4)}
 	state.content, err = installation.Open(config.StateDir, config.windowLimits())
 	if err != nil {
 		state.close()
@@ -132,7 +133,7 @@ func (s *mainState) routes(mux *http.ServeMux, lab bool) {
 	api.routes(mux, s.owner, lab)
 	countdowns := &countdownAPI{store: s.countdowns, now: time.Now, slots: s.countdownSlots, publicSlots: make(chan struct{}, 4)}
 	countdowns.routes(mux, s.owner, lab)
-	switchesAPI := &switchAPI{store: s.switches, now: time.Now, slots: s.switchSlots}
+	switchesAPI := &switchAPI{store: s.switches, now: time.Now, slots: s.switchSlots, production: s.production}
 	switchesAPI.routes(mux, s.owner, lab)
 	s.publicWindowRoutes(mux, lab)
 	s.observationRoutes(mux, lab)

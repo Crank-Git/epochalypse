@@ -23,6 +23,8 @@ type Report struct {
 	ConfigurationReady bool   `json:"configuration_ready"`
 	RecoveryAvailable  bool   `json:"recovery_available"`
 	Synthetic          bool   `json:"synthetic"`
+	// RemainingCheckins is a lower bound. Only an armed agent reports it.
+	RemainingCheckins *uint64 `json:"remaining_checkins,omitempty"`
 }
 
 // New returns versioned metadata for one service identity.

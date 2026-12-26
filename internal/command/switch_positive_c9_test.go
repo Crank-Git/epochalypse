@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -33,18 +35,24 @@ func verifySwitchArmRetries(t *testing.T, binary string, paths switchFixturePath
 
 	verifySwitchCheckinConfirmed(t, binary, paths, trust)
 	stopSwitchAgentProcess(fixture.processes[0])
-	stdout, stderr, err := runSwitchExecutableResult(binary, args, trust)
-	if err == nil {
-		t.Fatal("arm retry succeeds without a response from every agent")
+	// The receipts from the earlier runs already prove the durable state of the stopped agent.
+	journal, saved := paths.bundle+".checkins", paths.bundle+".saved-checkins"
+	if err := os.Rename(journal, saved); err != nil {
+		t.Fatal(err)
 	}
+	stdout, stderr, err := runSwitchExecutableResult(binary, args, trust)
 	var retained struct {
 		State string `json:"state"`
 	}
-	if decodeErr := json.Unmarshal(stdout.Bytes(), &retained); decodeErr != nil || retained.State != "armed" {
-		t.Fatalf("uncertain retry does not report retained armed evidence: stdout=%q error=%v", stdout.String(), decodeErr)
+	if decodeErr := json.Unmarshal(stdout.Bytes(), &retained); err != nil || decodeErr != nil || retained.State != "armed" {
+		t.Fatalf("retained receipts do not confirm the arm: stdout=%q stderr=%q error=%v decode=%v", stdout.String(), stderr.String(), err, decodeErr)
 	}
-	if !strings.Contains(stderr.String(), "arm remains uncertain") {
-		t.Fatalf("uncertain retry diagnostic = %q", stderr.String())
+	if !strings.Contains(stderr.String(), "agent-") || !strings.Contains(stderr.String(), "agent HTTPS request fails") {
+		t.Fatalf("stopped agent diagnostic = %q", stderr.String())
+	}
+	assertSwitchEvidence(t, filepath.Join(journal, "1.request"), readSwitchEvidence(t, filepath.Join(saved, "1.request")))
+	if err := errors.Join(os.RemoveAll(journal), os.Rename(saved, journal)); err != nil {
+		t.Fatal(err)
 	}
 	assertSwitchEvidence(t, paths.bundle+".intent", intentBefore)
 	assertSwitchEvidence(t, paths.bundle+".arm", requestBefore)

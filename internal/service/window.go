@@ -39,6 +39,7 @@ func windowHandler(store *window.Store, now func() time.Time) http.Handler {
 			return
 		}
 		if err != nil {
+			owner.LogFault(w, err)
 			owner.APIError(w, 503, "unavailable", "Window service is unavailable.", map[string]string{})
 			return
 		}

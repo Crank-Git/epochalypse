@@ -141,6 +141,7 @@ func observationError(w http.ResponseWriter, err error) {
 	case errors.Is(err, window.ErrNotFound):
 		owner.APIError(w, 404, "not_found", "The window does not exist.", map[string]string{})
 	default:
+		owner.LogFault(w, err)
 		observationUnavailable(w)
 	}
 }

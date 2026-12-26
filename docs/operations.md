@@ -367,6 +367,8 @@ This procedure makes no live-agent monotonic-state or switch recovery claim.
 Check HTTPS with hostname verification, `/healthz`, `/version`, both direct DNS transports, and local anchors before release.
 `/healthz` proves process liveness only. Use the [readiness checks](readiness.md) for state, configuration, and agent clock evidence.
 Use feature reads and an isolated backup/restore exercise for the applicable state checks.
+For an HTTP 503 response, find its `request_id` in the stderr log of the main service. The matching line contains the cause.
+The service writes at most ten of these lines each second.
 Promote `dev` to `main` only through the separate owner-approved step. This guide grants no production promotion approval.
 Follow the [promotion procedure](promotion.md) to retain exact commit, CI, service, host, and compatibility evidence.
 Use the [complete status command](demo.md#complete-deployment-status) for the full switch inventory.

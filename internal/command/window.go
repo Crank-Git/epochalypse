@@ -81,6 +81,12 @@ func executeWindow(state, zone, keyFile, id, confirm string, input window.Input,
 	return store.Create(input, time.Now())
 }
 
+// retentionFlags gives each command the same limits as the main server.
+func retentionFlags(flags *flag.FlagSet, objects, bytes *string) {
+	flags.StringVar(objects, "max-objects", envDefault("EPOCHALYPSE_MAX_OBJECTS", "100"), "Maximum retained objects")
+	flags.StringVar(bytes, "quota-bytes", envDefault("EPOCHALYPSE_QUOTA_BYTES", "1073741824"), "Maximum retained bytes")
+}
+
 func parseWindowLimits(objects, bytes string) (window.Limits, error) {
 	count, countErr := strconv.Atoi(objects)
 	size, sizeErr := strconv.ParseInt(bytes, 10, 64)

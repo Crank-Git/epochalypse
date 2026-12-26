@@ -87,6 +87,7 @@ func authorizationError(w http.ResponseWriter, err error) {
 		webError(w, 401, "invalid_credentials", "Invalid credentials.")
 		return
 	}
+	LogFault(w, err)
 	webError(w, 503, "unavailable", "Owner access is unavailable.")
 }
 
@@ -126,6 +127,7 @@ func (s *Store) createToken(w http.ResponseWriter, r *http.Request) {
 			tokenRequestError(w, err)
 			return
 		}
+		LogFault(w, err)
 		webError(w, 503, "unavailable", "Owner access is unavailable.")
 		return
 	}
@@ -138,6 +140,7 @@ func (s *Store) createToken(w http.ResponseWriter, r *http.Request) {
 func (s *Store) listTokens(w http.ResponseWriter, _ *http.Request) {
 	tokens, err := s.Tokens()
 	if err != nil {
+		LogFault(w, err)
 		webError(w, 503, "unavailable", "Owner access is unavailable.")
 		return
 	}
@@ -160,6 +163,7 @@ func (s *Store) revokeToken(w http.ResponseWriter, r *http.Request) {
 			tokenRequestError(w, err)
 			return
 		}
+		LogFault(w, err)
 		webError(w, 503, "unavailable", "Owner access is unavailable.")
 		return
 	}

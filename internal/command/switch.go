@@ -3,6 +3,7 @@ package command
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -18,6 +19,12 @@ func runSwitch(args []string, stdout, stderr io.Writer) int {
 	if len(args) < 2 {
 		_, _ = fmt.Fprintln(stderr, "use switch create, prepare, status, delete, arm, checkin, export, or recover")
 		return 2
+	}
+	if args[1] == "create" || args[1] == "prepare" {
+		if err := refuseProductionSwitch(); err != nil {
+			_, _ = fmt.Fprintln(stderr, err)
+			return 1
+		}
 	}
 	switch args[1] {
 	case "prepare":
@@ -41,6 +48,15 @@ func runSwitch(args []string, stdout, stderr io.Writer) int {
 	}
 }
 
+// refuseProductionSwitch blocks new switch authority only.
+// An existing switch keeps each other command, because a refused check-in causes an early release.
+func refuseProductionSwitch() error {
+	if envDefault("EPOCHALYPSE_ENV", "lab") != "production" {
+		return nil
+	}
+	return errors.New("production switch use is disabled until the maintainer accepts it under ADR 0013")
+}
+
 func usesClientJournal(args []string) bool {
 	for _, arg := range args {
 		if arg == "--journal" || strings.HasPrefix(arg, "--journal=") {
@@ -57,7 +73,9 @@ func runSwitchRecord(args []string, stdout, stderr io.Writer) int {
 	var id, confirm string
 	intervalSeconds := switches.DefaultIntervalSeconds
 	graceSeconds := switches.DefaultGraceSeconds
+	objects, quota := "100", "1073741824"
 	if args[1] == "create" {
+		retentionFlags(flags, &objects, &quota)
 		flags.Int64Var(&intervalSeconds, "interval-seconds", intervalSeconds, "Check-in interval in seconds")
 		flags.Int64Var(&graceSeconds, "grace-seconds", graceSeconds, "Grace after the deadline in seconds")
 	} else {
@@ -73,12 +91,17 @@ func runSwitchRecord(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "provide switch fields with flags only; repeat the identifier in --confirm to delete")
 		return 2
 	}
+	limits, err := parseWindowLimits(objects, quota)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
+		return 2
+	}
 	input := switches.Input{}
 	if args[1] == "create" {
 		input.IntervalSeconds = &intervalSeconds
 		input.GraceSeconds = &graceSeconds
 	}
-	record, err := executeSwitch(*state, id, input, window.DefaultLimits())
+	record, err := executeSwitch(*state, id, input, limits)
 	if err == nil && args[1] == "delete" {
 		err = deleteSwitch(*state, id, confirm)
 	}

@@ -170,6 +170,7 @@ func countdownDomainError(w http.ResponseWriter, err error) {
 	case errors.Is(err, installation.ErrQuota):
 		countdownError(w, 409, "quota_exceeded", "The retained state quota is full.")
 	default:
+		owner.LogFault(w, err)
 		countdownError(w, 503, "unavailable", "The countdown service is unavailable.")
 	}
 }

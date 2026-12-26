@@ -24,8 +24,8 @@ func TestArmRetryRequiresRecoveryFileDurability(t *testing.T) {
 					}
 				}
 				before, err := os.ReadFile(path) // #nosec G304 -- The fixture selects this path in its private temporary directory.
-				if err != nil {
-					t.Fatal(err)
+				if errors.Is(err, os.ErrNotExist) != (operation == "file-sync") {
+					t.Fatalf("visible file after %s failure: %v", operation, err)
 				}
 				recoverSync()
 				result, err := PrepareAndArm(context.Background(), p, key, replicas, replicas.bundle)
@@ -33,7 +33,7 @@ func TestArmRetryRequiresRecoveryFileDurability(t *testing.T) {
 					t.Fatalf("durable retry fails: confirmed=%t sends=%d error=%v", result.Confirmed, replicas.armCalls, err)
 				}
 				after, err := os.ReadFile(path) // #nosec G304 -- The fixture selects this path in its private temporary directory.
-				if err != nil || !bytes.Equal(before, after) {
+				if err != nil || operation == "directory-sync" && !bytes.Equal(before, after) {
 					t.Fatalf("durable retry changes retained bytes: %v", err)
 				}
 			})

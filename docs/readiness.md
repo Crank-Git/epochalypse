@@ -44,6 +44,7 @@ These routes require no owner session. They omit keys, shares, ciphertext, priva
 
 An agent checks its open authority, pinned volume marker, checkpoint slots, irreversible safety state, and last clock assessment.
 The publisher renews that assessment every five seconds. A readiness request takes no clock sample.
+An armed agent also reports `remaining_checkins`, a lower bound for the check-ins that its journal can still accept.
 The checks read state without a publication, renewal, receipt, or durable clock decision.
 An unsafe clock prevents readiness. A durable release remains available through public recovery without a fresh clock.
 Synthetic clock or storage modes report `synthetic: true` and `production_ready: false`.
@@ -58,6 +59,7 @@ Completed-feature operation can proceed with its functional readiness checks.
 
 Probes reuse the existing TLS pin verifier. Each request has a five-second limit and a 4096-byte response limit.
 The complete probe has a 20-second limit. Redirects fail the check.
+A failed check includes its cause in `error`.
 Probes verify role, agent ID, commit syntax, formats, liveness, and consistent readiness metadata.
 The report separates `ready`, `production_ready`, and `physical_independence_verified`.
 `production_ready` reports conditional software prerequisites for each service role.

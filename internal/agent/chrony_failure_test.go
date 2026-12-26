@@ -33,7 +33,7 @@ func TestChronyClockRejectsMalformedSafetyMetrics(t *testing.T) {
 }
 
 func TestChronyClockRejectsStaleSourceUnits(t *testing.T) {
-	for _, sample := range []string{"2m", "1h", "1d", "1y", "1z", "999999999999999999999999", "-1"} {
+	for _, sample := range []string{"5m", "1h", "1d", "1y", "1z", "999999999999999999999999", "-1"} {
 		t.Run(sample, func(t *testing.T) {
 			fixture := chronyFixtureRunner()
 			fixture.sources = strings.ReplaceAll(fixture.sources, "377 11", "377 "+sample)

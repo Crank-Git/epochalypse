@@ -9,9 +9,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/Crank-Git/epochalypse/internal/switchwire"
 )
 
-const checkpointSpareName = "checkpoint.spare"
+const (
+	checkpointSpareName = "checkpoint.spare"
+	// This bound covers the record frame and the size difference between two signed requests.
+	checkinRecordOverhead = 2048
+)
 
 func (j *Journal) checkCapacity(next State, payloadBytes int) error {
 	saved := checkpoint{Version: authorityFormatVersion, Generation: next.Generation, HeadSHA256: hex.EncodeToString(j.headHash[:]), State: next}
@@ -30,6 +36,31 @@ func (j *Journal) checkCapacity(next State, payloadBytes int) error {
 		return ErrCapacity
 	}
 	return nil
+}
+
+// remainingCheckins returns a lower bound for the check-ins that the journal still accepts.
+// Only an armed agent accepts a check-in.
+func (j *Journal) remainingCheckins() (uint64, bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.closed || j.quarantined || j.state.Phase != switchwire.PhaseArmed || j.state.PossibleDisclosure || j.state.UnsafeClock {
+		return 0, false
+	}
+	info, err := j.journal.Stat()
+	if err != nil {
+		return 0, false
+	}
+	// Each check-in appends an intent and a receipt. The intent keeps three records in reserve.
+	state := j.state
+	state.Ciphertext = nil
+	data, _ := json.Marshal(state)
+	pair := 2 * int64(len(data)+checkinRecordOverhead)
+	free := j.config.MaxJournalBytes - 3*(int64(j.config.MaxRecordBytes)+48) - info.Size()
+	if free < pair || j.config.MaxJournalRecords < j.state.Generation+4 {
+		return 0, true
+	}
+	records := (j.config.MaxJournalRecords - 2 - j.state.Generation) / 2
+	return min(records, uint64(free/pair)), true // #nosec G115 -- The preceding check makes this quotient positive.
 }
 
 func reservedRecords(next State) uint8 {

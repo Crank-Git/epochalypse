@@ -225,8 +225,10 @@ func capsuleDomainError(w http.ResponseWriter, err error) {
 	case errors.Is(err, installation.ErrQuota):
 		capsuleError(w, 409, "quota_exceeded", "The retained state quota is full.")
 	case errors.Is(err, capsule.ErrIntegrity):
+		owner.LogFault(w, err)
 		capsuleError(w, 503, "integrity_error", "Capsule integrity verification fails.")
 	default:
+		owner.LogFault(w, err)
 		capsuleError(w, 503, "unavailable", "Capsule content or its key is unavailable.")
 	}
 }

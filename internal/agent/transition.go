@@ -10,6 +10,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -42,6 +43,8 @@ type TransitionConfig struct {
 	SigningKey          ed25519.PrivateKey
 	AgeIdentity         string
 	ReadClock           func() (Reading, error)
+	// Report receives the cause of each rejected owner request. The HTTP response hides that cause.
+	Report func(error)
 }
 
 // Transitions serializes authenticated preparation and arm operations.
@@ -60,6 +63,8 @@ type Transitions struct {
 	// Separate slots prevent anonymous requests from blocking a check-in.
 	// A blocked check-in causes the release of the content.
 	prepareSlots, manifestSlots, downloadSlots, replaySlots chan struct{}
+	report                                                  func(error)
+	lastReplayReport                                        atomic.Int64
 }
 
 type transitionRequest struct {
@@ -99,7 +104,7 @@ func NewTransitions(config TransitionConfig) (*Transitions, error) {
 		prepareSlots: make(chan struct{}, 2), manifestSlots: make(chan struct{}, 2),
 		downloadSlots: make(chan struct{}, 2), replaySlots: make(chan struct{}, 1),
 		journal: config.Journal, enrollment: enrollment, enrollmentB: enrollmentBytes,
-		agentID: config.AgentID, signingKey: ed25519.PrivateKey(bytes.Clone(config.SigningKey)), ageIdentity: identity, clock: config.ReadClock,
+		agentID: config.AgentID, signingKey: ed25519.PrivateKey(bytes.Clone(config.SigningKey)), ageIdentity: identity, clock: config.ReadClock, report: config.Report,
 	}, nil
 }
 
@@ -324,7 +329,8 @@ func (t *Transitions) serveOwnerRequest(w http.ResponseWriter, r *http.Request, 
 		http.Error(w, "switch request does not match path", http.StatusBadRequest)
 		return
 	}
-	if t.replayed(input.Request, frame) {
+	replayed := t.replayed(input.Request, frame)
+	if replayed {
 		if !reserve(w, t.replaySlots) {
 			return
 		}
@@ -332,17 +338,42 @@ func (t *Transitions) serveOwnerRequest(w http.ResponseWriter, r *http.Request, 
 	}
 	response, err := t.dispatchTransition(operation, input)
 	if err != nil {
-		status := http.StatusConflict
-		if errors.Is(err, ErrClock) || errors.Is(err, ErrTransitionUnavailable) {
-			status = http.StatusServiceUnavailable
-		}
-		http.Error(w, "switch transition rejected", status)
+		t.reportRejection(operation, err, replayed)
+		status, message := rejection(err)
+		http.Error(w, message, status)
 		return
+	}
+	if remaining, armed := t.journal.remainingCheckins(); armed {
+		w.Header().Set(switchwire.RemainingCheckinsHeader, strconv.FormatUint(remaining, 10))
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(response); err != nil {
 		return
 	}
+}
+
+// rejection selects a fixed public message. The cause can contain local clock details.
+func rejection(err error) (int, string) {
+	switch {
+	case errors.Is(err, ErrClock):
+		return http.StatusServiceUnavailable, "agent clock or signed deadline rejects the request"
+	case errors.Is(err, ErrTransitionUnavailable):
+		return http.StatusServiceUnavailable, "switch transition rejected"
+	case errors.Is(err, ErrCapacity):
+		return http.StatusInsufficientStorage, "agent journal has no remaining capacity"
+	}
+	return http.StatusConflict, "switch transition rejected"
+}
+
+// reportRejection limits replays to one line each second, because any client can send them.
+func (t *Transitions) reportRejection(operation string, err error, replayed bool) {
+	if t.report == nil {
+		return
+	}
+	if now := time.Now().Unix(); replayed && t.lastReplayReport.Swap(now) == now {
+		return
+	}
+	t.report(fmt.Errorf("reject %s request: %w", operation, err))
 }
 
 func reserve(w http.ResponseWriter, slots chan struct{}) bool {
@@ -472,7 +503,7 @@ func (t *Transitions) checkClockForBoundary(frame switchwire.Frame, current Stat
 
 func (t *Transitions) assessClock(current State) (Reading, error) {
 	if current.PossibleDisclosure || current.UnsafeClock {
-		return Reading{}, ErrClock
+		return Reading{}, fmt.Errorf("%w: a disclosure or unsafe-clock latch is set", ErrClock)
 	}
 	if t.clock == nil {
 		return Reading{}, ErrClock
@@ -481,9 +512,9 @@ func (t *Transitions) assessClock(current State) (Reading, error) {
 	if err != nil {
 		current.UnsafeClock = true
 		if _, commitErr := t.commit(current); commitErr != nil {
-			return Reading{}, errors.Join(fmt.Errorf("assess agent clock: %w", ErrClock), fmt.Errorf("persist unsafe clock latch: %w", commitErr))
+			return Reading{}, errors.Join(fmt.Errorf("assess agent clock: %w: %w", ErrClock, err), fmt.Errorf("persist unsafe clock latch: %w", commitErr))
 		}
-		return Reading{}, fmt.Errorf("assess agent clock: %w", ErrClock)
+		return Reading{}, fmt.Errorf("assess agent clock: %w: %w", ErrClock, err)
 	}
 	return reading, nil
 }
@@ -516,7 +547,7 @@ func (t *Transitions) validateClockBoundary(frame switchwire.Frame, reading Read
 		return ErrClock
 	}
 	if reading.LowerUTC() >= deadline+int64(grace) { // #nosec G115 -- The prior check bounds grace to MaxInt64 minus deadline.
-		return ErrClock
+		return fmt.Errorf("%w: the release boundary is due", ErrClock)
 	}
 	interval := t.enrollment.IntervalSeconds()
 	if interval > uint64(math.MaxInt64) || deadline < int64(interval) {
@@ -530,7 +561,7 @@ func (t *Transitions) validateClockBoundary(frame switchwire.Frame, reading Read
 		upper += 2 * CandidateEpsilonSeconds
 	}
 	if issued > upper {
-		return ErrClock
+		return fmt.Errorf("%w: the owner issue time is ahead of agent time", ErrClock)
 	}
 	return nil
 }

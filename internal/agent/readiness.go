@@ -20,6 +20,9 @@ func (s *Service) Readiness() runtimeinfo.Report {
 	report.ClockReady = s.transitions.clockReady.Load()
 	// A released manifest needs no new clock decision.
 	report.RecoveryAvailable = report.StateReady && state.PossibleDisclosure
+	if remaining, armed := s.journal.remainingCheckins(); armed {
+		report.RemainingCheckins = &remaining
+	}
 	report.Ready = report.StateReady && report.ClockReady
 	report.ProductionReady = report.Ready && !report.Synthetic
 	return report
