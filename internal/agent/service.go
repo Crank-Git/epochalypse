@@ -65,30 +65,12 @@ func OpenService(config ServiceConfig) (*Service, error) {
 		return nil, err
 	}
 	// A durable release needs no new time decision.
-	if state.PossibleDisclosure {
-		return &Service{journal: journal, transitions: transitions, synthetic: config.LabOnlySyntheticClock || config.Authority.LabOnlySyntheticStorage}, nil
-	}
-	if _, err := transitions.readClock(); err != nil {
-		err = errors.Join(err, latchStartupClockFailure(transitions, journal))
-		_ = journal.Close()
-		return nil, fmt.Errorf("assess agent startup clock: %w", err)
+	if !state.PossibleDisclosure {
+		// A host can start its agent before chrony synchronizes. The publisher repeats this check.
+		_, _ = transitions.readClock()
+		transitions.reportPause()
 	}
 	return &Service{journal: journal, transitions: transitions, synthetic: config.LabOnlySyntheticClock || config.Authority.LabOnlySyntheticStorage}, nil
-}
-
-func latchStartupClockFailure(transitions *Transitions, journal *Journal) error {
-	state, err := journal.Snapshot()
-	if err != nil {
-		return fmt.Errorf("read authority after unsafe startup clock: %w", err)
-	}
-	if state.Phase == 0 {
-		return nil
-	}
-	state.UnsafeClock = true
-	if _, err := transitions.commit(state); err != nil {
-		return fmt.Errorf("persist unsafe startup clock: %w", err)
-	}
-	return nil
 }
 
 func validateServiceState(transitions *Transitions, journal *Journal) error {

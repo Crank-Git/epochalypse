@@ -43,7 +43,7 @@ type TransitionConfig struct {
 	SigningKey          ed25519.PrivateKey
 	AgeIdentity         string
 	ReadClock           func() (Reading, error)
-	// Report receives the cause of each rejected owner request. The HTTP response hides that cause.
+	// Report receives the cause of each rejected owner request and each clock pause. The HTTP response hides that cause.
 	Report func(error)
 }
 
@@ -60,6 +60,8 @@ type Transitions struct {
 	clockReady  atomic.Bool
 	lastReading Reading
 	lastSample  time.Time
+	clockCause  string
+	pauseCause  string
 	// Separate slots prevent anonymous requests from blocking a check-in.
 	// A blocked check-in causes the release of the content.
 	prepareSlots, manifestSlots, downloadSlots, replaySlots chan struct{}
@@ -501,19 +503,25 @@ func (t *Transitions) checkClockForBoundary(frame switchwire.Frame, current Stat
 	return t.validateClockBoundary(frame, reading)
 }
 
+// assessClock latches only a clock fault. Missing or old evidence gives no reading and changes no authority.
 func (t *Transitions) assessClock(current State) (Reading, error) {
-	if current.PossibleDisclosure || current.UnsafeClock {
-		return Reading{}, fmt.Errorf("%w: a disclosure or unsafe-clock latch is set", ErrClock)
+	if current.UnsafeClock {
+		return Reading{}, fmt.Errorf("%w: %w: the unsafe-clock latch is set", ErrClock, ErrClockFault)
+	}
+	if current.PossibleDisclosure {
+		return Reading{}, fmt.Errorf("%w: the disclosure latch is set", ErrClock)
 	}
 	if t.clock == nil {
 		return Reading{}, ErrClock
 	}
 	reading, err := t.readClock()
-	if err != nil {
+	if errors.Is(err, ErrClockFault) {
 		current.UnsafeClock = true
 		if _, commitErr := t.commit(current); commitErr != nil {
 			return Reading{}, errors.Join(fmt.Errorf("assess agent clock: %w: %w", ErrClock, err), fmt.Errorf("persist unsafe clock latch: %w", commitErr))
 		}
+	}
+	if err != nil {
 		return Reading{}, fmt.Errorf("assess agent clock: %w: %w", ErrClock, err)
 	}
 	return reading, nil
@@ -527,11 +535,28 @@ func (t *Transitions) readClock() (Reading, error) {
 	if err == nil {
 		t.lastSample = time.Now()
 	}
+	t.clockCause = ""
+	if err != nil && !errors.Is(err, ErrClockFault) {
+		t.clockCause = err.Error()
+	}
 	return reading, err
 }
 
+// reportPause writes one line for each change, because the publisher repeats the check.
+func (t *Transitions) reportPause() {
+	if t.clockCause == t.pauseCause || t.report == nil {
+		return
+	}
+	t.pauseCause = t.clockCause
+	if t.pauseCause == "" {
+		t.report(errors.New("agent clock evidence is available again"))
+		return
+	}
+	t.report(errors.New("agent clock is paused: " + t.pauseCause))
+}
+
 // retainedClock reuses the last sample for an exact retry that already has a receipt.
-// Any client can send that retry, and excess clock samples can cause a permanent unsafe clock.
+// Any client can send that retry, and excess clock samples can delay the publisher.
 // The sample gap of the clock profile bounds the age, and the retry changes no deadline.
 func (t *Transitions) retainedClock(current State) (Reading, error) {
 	if current.PossibleDisclosure || current.UnsafeClock || time.Since(t.lastSample) >= time.Duration(CandidateSampleGapSeconds)*time.Second {

@@ -95,7 +95,7 @@ func readOutageClock(root string) (agent.Reading, error) {
 	}
 	var sample outageClock
 	if err := json.Unmarshal(data, &sample); err != nil {
-		return agent.Reading{}, agent.ErrClock
+		return agent.Reading{}, agent.ErrClockFault
 	}
 	elapsed := time.Since(time.Unix(0, sample.RecordedNano))
 	if elapsed < 0 {

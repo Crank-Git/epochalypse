@@ -227,7 +227,8 @@ After permanent client loss, each schedule supplies recovery material within the
 The model still assumes independent ciphertext copies. It performs no cryptography or disk operation.
 
 Every decision requires a new externally assessed sample.
-Absent or expired assessments use `Safe=false` and persist the unsafe latch before output.
+A contradicted assessment uses `Safe=false` and persists the unsafe latch before output.
+An absent or expired assessment supplies no sample, as [ADR 0015](../../adr/0015-clock-pause.md) specifies.
 Restart preserves accepted state and both irreversible latches.
 Known stale state causes quarantine without replacing known authority with the initial snapshot.
 An observer retains every prior share across restart and quarantine.

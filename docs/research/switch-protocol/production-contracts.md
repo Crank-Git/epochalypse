@@ -250,7 +250,8 @@ For every transition, use this order:
 
 The durable release record sets possible disclosure before any share leaves the process.
 A failed or lost output response never clears that latch.
-If a clock assessment fails, commit the unsafe latch before exposing another protocol result.
+If a clock assessment contradicts the previous accepted assessment, commit the unsafe latch before exposing another protocol result.
+If no assessment is available, expose no protocol result and keep the committed state. [ADR 0015](../../adr/0015-clock-pause.md) separates these cases.
 Neither restart nor restore clears an irreversible latch.
 Recovery of an unsafe clock requires the separately reviewed policy, not an automatic Boolean reset.
 

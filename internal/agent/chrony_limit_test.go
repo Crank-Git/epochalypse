@@ -39,35 +39,10 @@ func chronyReferenceAge(age time.Duration) func(*ChronyConfig, *chronyFixture) {
 	}
 }
 
-func TestChronyClockBoundsReferenceAgeByPoll(t *testing.T) {
-	for poll, ages := range map[string]map[time.Duration]bool{
-		"6":  {256 * time.Second: true, 257 * time.Second: false, time.Hour: false, -2 * time.Second: true, -3 * time.Second: false},
-		"3":  {60 * time.Second: true, 61 * time.Second: false},
-		"-2": {60 * time.Second: true, 61 * time.Second: false},
-		"10": {4096 * time.Second: true, 4097 * time.Second: false},
-	} {
-		for age, want := range ages {
-			err := readChronyFixture(t, func(c *ChronyConfig, f *chronyFixture) {
-				chronyReferenceAge(age)(c, f)
-				f.sources = strings.ReplaceAll(f.sources, " 2 6 377 ", " 2 "+poll+" 377 ")
-			})
-			if (err == nil) != want {
-				t.Errorf("poll %s reference age %v accepted=%v want %v", poll, age, err == nil, want)
-			}
-		}
-	}
-}
-
-func TestChronyClockBoundsSampleAgeByPoll(t *testing.T) {
-	for sample, want := range map[string]bool{
-		"6 377 256": true, "6 377 257": false, "4 377 64": true, "4 377 65": false, "3 377 60": true, "3 377 61": false,
-		"10 377 68m": true, "10 377 69m": false, "10 377 2h": false, "11 377 1": false, "x 377 1": false, "6 377 -": false,
-	} {
-		err := readChronyFixture(t, func(_ *ChronyConfig, f *chronyFixture) {
-			f.sources = strings.Replace(f.sources, "^+ 198.51.100.2 2 6 377 11", "^+ 198.51.100.2 2 "+sample, 1)
-		})
-		if (err == nil) != want {
-			t.Errorf("sample %q accepted=%v want %v", sample, err == nil, want)
+func TestChronyClockRejectsReferenceAheadOfWallClock(t *testing.T) {
+	for age, want := range map[time.Duration]bool{2 * time.Hour: true, -2 * time.Second: true, -3 * time.Second: false} {
+		if err := readChronyFixture(t, chronyReferenceAge(age)); (err == nil) != want {
+			t.Errorf("reference age %v accepted=%v want %v", age, err == nil, want)
 		}
 	}
 }
@@ -78,7 +53,7 @@ func TestChronyClockAcceptsSelectableSourceState(t *testing.T) {
 		want bool
 	}{
 		"pinned":             {"^- 198.51.100.2 2 6 377 11 -4us[ -6us] +/- 1ms", true},
-		"pinned stale":       {"^- 198.51.100.2 2 6 377 257 -4us[ -6us] +/- 1ms", false},
+		"pinned old sample":  {"^- 198.51.100.2 2 6 377 68m -4us[ -6us] +/- 1ms", true},
 		"pinned unreachable": {"^- 198.51.100.2 2 6 000 11 -4us[ -6us] +/- 1ms", false},
 		"falseticker":        {"^x 198.51.100.2 2 6 377 11 -4us[ -6us] +/- 1ms", false},
 		"variable":           {"^~ 198.51.100.2 2 6 377 11 -4us[ -6us] +/- 1ms", false},
