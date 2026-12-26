@@ -61,10 +61,8 @@ func windowHandler(store *window.Store, now func() time.Time) http.Handler {
 			w.WriteHeader(http.StatusNoContent)
 		case errors.Is(err, window.ErrConfirmation), errors.Is(err, capsule.ErrInput):
 			owner.APIError(w, 400, "invalid_request", "Repeat the exact window identifier in the confirm field.", map[string]string{})
-		case errors.Is(err, window.ErrNotFound):
-			observationError(w, err)
 		default:
-			observationUnavailable(w)
+			observationError(w, err)
 		}
 	})
 	return mux
