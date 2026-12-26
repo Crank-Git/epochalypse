@@ -100,27 +100,30 @@ func (s *Store) Create(input Input, content io.Reader, now time.Time) (Record, e
 	if err != nil {
 		return Record{}, err
 	}
-	err = s.db.Update(func(tx *bolt.Tx) error {
+	if err := s.insert(record.ID, encoded, key[:]); err != nil {
+		return Record{}, fmt.Errorf("persist capsule draft: %w", err)
+	}
+	return record, nil
+}
+
+func (s *Store) insert(id string, encoded, key []byte) error {
+	return s.db.Update(func(tx *bolt.Tx) error {
 		bucket := tx.Bucket([]byte(installation.CapsulesBucket))
 		keys := tx.Bucket([]byte(installation.CapsuleKeysBucket))
 		if bucket == nil || keys == nil {
 			return ErrIntegrity
 		}
-		if bucket.Get([]byte(record.ID)) != nil || keys.Get([]byte(record.ID)) != nil {
+		if bucket.Get([]byte(id)) != nil || keys.Get([]byte(id)) != nil {
 			return ErrIntegrity
 		}
 		if err := s.db.Admit(tx, 1, int64(len(encoded))+32); err != nil {
 			return err
 		}
-		if err := bucket.Put([]byte(record.ID), encoded); err != nil {
+		if err := bucket.Put([]byte(id), encoded); err != nil {
 			return err
 		}
-		return keys.Put([]byte(record.ID), key[:])
+		return keys.Put([]byte(id), key)
 	})
-	if err != nil {
-		return Record{}, fmt.Errorf("persist capsule draft: %w", err)
-	}
-	return record, nil
 }
 
 // Get returns an owner record independently of publication.
@@ -135,6 +138,27 @@ func (s *Store) Get(id string) (Record, error) {
 		return err
 	})
 	return record, err
+}
+
+// List returns the metadata of each retained capsule in identifier order.
+// It reads no content, because the retained objects can fill the complete byte quota.
+func (s *Store) List() ([]Manifest, error) {
+	manifests := []Manifest{}
+	err := s.db.View(func(tx *bolt.Tx) error {
+		bucket := tx.Bucket([]byte(installation.CapsulesBucket))
+		if bucket == nil {
+			return ErrIntegrity
+		}
+		return bucket.ForEach(func(id, data []byte) error {
+			manifest, err := decodeManifest(string(id), data)
+			manifests = append(manifests, manifest)
+			return err
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return manifests, nil
 }
 
 // Published returns an object only after owner publication.

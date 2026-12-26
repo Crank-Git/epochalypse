@@ -1,6 +1,8 @@
 package window
 
 import (
+	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -14,6 +16,9 @@ import (
 
 // ErrNotFound identifies a missing public window.
 var ErrNotFound = errors.New("window does not exist")
+
+// ErrConfirmation rejects a deletion that does not repeat the exact identifier.
+var ErrConfirmation = errors.New("repeat the exact window identifier to confirm deletion")
 
 // Store owns the durable public window state.
 type Store struct {
@@ -108,11 +113,42 @@ func (s *Store) Create(in Input, now time.Time) (Window, error) {
 		if bucket.Get([]byte(w.ID)) != nil {
 			return errors.New("window identifier already exists")
 		}
+		if _, err := bucket.NextSequence(); err != nil {
+			return err
+		}
 		return bucket.Put([]byte(w.ID), encoded)
 	}); err != nil {
 		return Window{}, fmt.Errorf("persist public window: %w", err)
 	}
 	return w, nil
+}
+
+// Delete removes one window and its observation runs after exact owner confirmation.
+func (s *Store) Delete(ctx context.Context, id, confirmation string) error {
+	if !validID(id) || confirmation != id {
+		return ErrConfirmation
+	}
+	return s.db.Update(func(tx *bolt.Tx) error {
+		windows := tx.Bucket(windowBucket)
+		if windows.Get([]byte(id)) == nil {
+			return ErrNotFound
+		}
+		prefix := []byte(id + "/")
+		// Each removal invalidates the cursor position, so the loop seeks again.
+		runs := tx.Bucket(observationBucket).Cursor()
+		for key, _ := runs.Seek(prefix); bytes.HasPrefix(key, prefix); key, _ = runs.Seek(prefix) {
+			if err := runs.Delete(); err != nil {
+				return err
+			}
+		}
+		if _, err := windows.NextSequence(); err != nil {
+			return err
+		}
+		if err := windows.Delete([]byte(id)); err != nil {
+			return err
+		}
+		return ctx.Err()
+	})
 }
 
 // Get returns one immutable public window.
@@ -135,11 +171,16 @@ func (s *Store) List() ([]Window, error) {
 	return windows, err
 }
 
-// Revision returns the current transaction identifier for an ephemeral read cache.
+// Revision counts window changes only.
+// DNS publishes it as the zone serial, so it must not reveal other writes to the shared database.
 func (s *Store) Revision() (int, error) {
 	var revision int
-	err := s.db.View(func(tx *bolt.Tx) error { revision = tx.ID(); return nil })
+	err := s.db.View(func(tx *bolt.Tx) error { revision = windowRevision(tx); return nil })
 	return revision, err
+}
+
+func windowRevision(tx *bolt.Tx) int {
+	return int(tx.Bucket(windowBucket).Sequence()) // #nosec G115 -- One durable commit per step keeps the sequence far below the integer limit.
 }
 
 // Snapshot returns verified windows and one consistent cache revision.
@@ -147,7 +188,7 @@ func (s *Store) Snapshot() ([]Window, int, error) {
 	windows := []Window{}
 	var revision int
 	err := s.db.View(func(tx *bolt.Tx) error {
-		revision = tx.ID()
+		revision = windowRevision(tx)
 		return tx.Bucket(windowBucket).ForEach(func(_, data []byte) error {
 			w, err := s.decode(data)
 			if err != nil {

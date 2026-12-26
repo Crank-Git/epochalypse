@@ -193,7 +193,10 @@ func newSwitchAgentEndpoints(t *testing.T) *switchAgentEndpoints {
 			t.Fatal(err)
 		}
 		endpoints.keys[i], endpoints.identities[i] = private, identity
-		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { endpoints.handlers[index].ServeHTTP(w, r) }))
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
+		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { endpoints.handlers[index].ServeHTTP(w, r) })
+		server := httptest.NewTLSServer(mux)
 		t.Cleanup(server.Close)
 		endpoints.roots.AddCert(server.Certificate())
 		endpoints.pins[server.URL] = sha256.Sum256(server.Certificate().RawSubjectPublicKeyInfo)

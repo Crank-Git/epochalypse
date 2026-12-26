@@ -19,6 +19,23 @@ export async function checkSwitches(call, evaluate, waitFor, origin) {
   await waitFor("document.querySelector('#switch-fields')?.disabled === false");
   assert.ok(await evaluate("document.querySelector('#switch-list').textContent.includes('Draft — no arm evidence reported. Remote agent state is unknown.')"));
   assert.ok(await evaluate("document.querySelector('#switch-list').textContent.includes('Grace: 0 seconds')"));
+  // A deletion requires the exact identifier and removes only its draft.
+  const discarded = await evaluate(`(async () => {
+    const proof = await fetch('/api/v1/csrf').then(response => response.json());
+    const response = await fetch('/api/v1/switches', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': proof.csrf_token}, body: '{}'});
+    return (await response.json()).id;
+  })()`);
+  await call('Page.reload');
+  await waitFor(`document.querySelector('#switch-fields')?.disabled === false && document.querySelector('[data-id="${discarded}"]') !== null`);
+  const submitDelete = value => evaluate(`{
+    const form = document.querySelector('[data-id="${discarded}"] .draft-delete-form');
+    form.elements.confirm.value = '${value}'; form.requestSubmit();
+  }`);
+  await submitDelete(id);
+  await waitFor(`document.querySelector('[data-id="${discarded}"] .draft-delete-status').textContent.includes('exact switch identifier')`);
+  await submitDelete(discarded);
+  await waitFor("document.querySelector('#switch-status').textContent === 'Draft deleted.'");
+  assert.equal(await evaluate("document.querySelectorAll('#switch-list li').length"), 1);
   const query = new URLSearchParams({id, interval_seconds: String(record.interval_seconds), grace_seconds: String(record.grace_seconds), created_at: record.created_at});
   const fixture = await fetch('http://127.0.0.1:8082/fixture/switch-evidence?' + query, {headers: {Origin: origin}});
   assert.equal(fixture.status, 200, 'The durable agent fixture succeeds');
@@ -52,6 +69,8 @@ export async function checkSwitches(call, evaluate, waitFor, origin) {
   assert.equal(JSON.parse(armed.body).state, 'armed');
   await call('Page.reload');
   await waitFor("document.querySelector('#switch-list').textContent.includes('Armed — three matching durable receipts')");
+  // The deferred script must attach the import handler before the form submits.
+  await waitFor("document.querySelector('#switch-fields')?.disabled === false");
   assert.ok(await evaluate("document.querySelector('#switch-list').textContent.includes('Armed receipts: 3 of 3.')"));
   const importRenewal = value => evaluate(`(async () => {
     const form = document.querySelector('.renewal-evidence-form');

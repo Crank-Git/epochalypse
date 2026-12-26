@@ -5,6 +5,9 @@ The owner dashboard links to these controls.
 A draft stores a check-in interval and grace period.
 It has no content, agent copy, accepted deadline, or release authority.
 Production switch use remains disabled under ADR 0013.
+With `EPOCHALYPSE_ENV=production`, the CLI refuses `switch create`, `switch prepare`, and the first `switch arm`.
+The production server returns 403 for draft creation and arm evidence.
+Check-in, status, export, recovery, and deletion remain available, because a refused check-in causes an early release.
 
 The default interval is 86400 seconds (24 hours).
 The default grace is 3600 seconds (one hour).
@@ -25,7 +28,11 @@ The optional `interval_seconds` and `grace_seconds` fields accept integer second
 ```
 
 `GET /api/v1/switches/{id}` returns the retained draft and status 200.
-Both routes require an owner session or an exact `switch:write` token over HTTPS.
+`DELETE /api/v1/switches/{id}` removes one unarmed draft and returns 204.
+Deletion requires the exact JSON body `{"confirm":"SWITCH_ID"}` with `Content-Type: application/json`.
+A switch with arm evidence returns 409 and remains, because its agents can still release content.
+Deletion removes only the local record. It stops no agent.
+These routes require an owner session or an exact `switch:write` token over HTTPS.
 Session mutations also require CSRF proof.
 The routes reject query parameters and bodies above 4096 bytes.
 Creation rejects malformed JSON, unknown fields, and invalid ranges.
@@ -40,6 +47,16 @@ A draft response contains these fields:
 - `created_at`: the creation time in whole UTC seconds.
 - `state`: `draft`, which means unarmed and unreplicated.
 
+A switch with arm evidence also returns `release_status`:
+
+- `deadline`: the check-in deadline of the latest confirmed request, in UTC seconds.
+- `release_boundary`: the deadline plus the grace period.
+- `boundary_passed`: the server time is at or after the release boundary.
+
+An unconfirmed renewal does not change these values. `renewal_status` reports it separately.
+After the boundary, the owner page replaces the armed or renewed text with "Release boundary passed".
+This text means that the agents can publish the content. It does not prove a publication.
+
 ## Local CLI
 
 Stop the main server before the CLI opens its state directory.
@@ -47,10 +64,12 @@ Stop the main server before the CLI opens its state directory.
 ```sh
 epochalypse switch create --state-dir var/state --interval-seconds 86400 --grace-seconds 3600
 epochalypse switch status --state-dir var/state --id <id>
+epochalypse switch delete --state-dir var/state --id <id> --confirm <id>
 ```
 
-Both commands return the same JSON draft record.
+Each command returns the same JSON draft record.
 Creation without duration flags selects the defaults.
+Creation accepts `--max-objects` and `--quota-bytes` with the same environment defaults as the main server.
 These commands do not arm a switch.
 
 ## State contract
@@ -68,6 +87,7 @@ Public arm and renewal evidence extend this versioned contract. Backup validatio
 The CLI sends signed check-ins directly to the three enrolled HTTPS agents.
 The main service holds no owner signing key, private plan, ciphertext, or key share.
 The client journal preserves exact signed intent before transmission. A new CLI process retries the same incomplete request.
+After that request is confirmed, the same command sends a fresh check-in for the current time.
 
 ```sh
 epochalypse switch checkin --plan plan.json --owner-key owner.key --pins pins.json --journal recovery.json.checkins --evidence renewal.json
@@ -79,7 +99,7 @@ An export error cannot prevent those requests. The journal retains the evidence 
 The JSON result contains each agent receipt and the public `evidence` object.
 The optional export contains only that public object.
 Import it on the owner switch page, or submit it to `POST /api/v1/switches/{id}/checkins`.
-This route requires the same owner authorization and CSRF proof as arm evidence.
+This route accepts an owner session with CSRF proof, a `switch:checkin` token, or a `switch:write` token.
 Its body limit is 65536 bytes. Unknown fields, invalid signatures, and evidence regressions return 400.
 The route returns 202 for incomplete receipts. It returns 200 only for three authenticated matching durable receipts.
 It sends no agent request and creates no owner signature.

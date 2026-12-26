@@ -63,6 +63,9 @@ func Snapshot(ctx context.Context, source Source, limits Limits) (result Archive
 		if i < len(dbs) {
 			locked = dbs[i].info
 		}
+		if _, statErr := root.Lstat(path); optionalPath(path) && errors.Is(statErr, os.ErrNotExist) {
+			continue
+		}
 		file, copyErr := snapshotFile(ctx, root, path, stage, remaining, locked)
 		if copyErr != nil {
 			return Archive{}, copyErr
@@ -170,7 +173,7 @@ func snapshotFile(ctx context.Context, root *os.Root, path, stage string, remain
 	if !os.SameFile(info, opened) {
 		return File{}, errors.New("snapshot source changes during open")
 	}
-	dst, err := os.CreateTemp(stage, "file-*")
+	dst, err := createStaged(stage, path)
 	if err != nil {
 		return File{}, fmt.Errorf("create snapshot file: %w", err)
 	}
@@ -186,7 +189,20 @@ func snapshotFile(ctx context.Context, root *os.Root, path, stage string, remain
 		return File{}, fmt.Errorf("close snapshot file: %w", err)
 	}
 	owner := info.Sys().(*syscall.Stat_t)
-	return File{Path: path, UID: int(owner.Uid), GID: int(owner.Gid), Size: info.Size(), SHA256: hex.EncodeToString(digest.Sum(nil)), SourcePath: dst.Name()}, nil
+	return File{Path: path, UID: int(owner.Uid), GID: int(owner.Gid), Size: info.Size(), SHA256: hex.EncodeToString(digest.Sum(nil)), SourcePath: filepath.Join(stage, path)}, nil
+}
+
+// createStaged uses the canonical path, so Validate reads a snapshot and an opened archive in the same way.
+func createStaged(stage, path string) (*os.File, error) {
+	root, err := os.OpenRoot(stage)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	if err := root.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return nil, err
+	}
+	return root.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 }
 
 func unchangedSource(src *os.File, before os.FileInfo) error {

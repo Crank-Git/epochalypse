@@ -24,7 +24,11 @@ func (t *Transitions) Checkin(request switchwire.Envelope) (switchwire.Envelope,
 	if !exact && !validRenewal(prior.State, frame.State) {
 		return switchwire.Envelope{}, ErrTransitionConflict
 	}
-	reading, err := t.assessClock(current)
+	assess := t.assessClock
+	if exact && len(current.Receipt) != 0 {
+		assess = t.retainedClock
+	}
+	reading, err := assess(current)
 	if err != nil {
 		return switchwire.Envelope{}, err
 	}

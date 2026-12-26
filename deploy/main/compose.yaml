@@ -49,6 +49,7 @@ services:
     environment:
       EPOCHALYPSE_ENV: lab
       EPOCHALYPSE_STATE_DIR: /state
+      GOMEMLIMIT: 400MiB
     command: [server, --config, /config/main.json, --http-addr, "0.0.0.0:8080", --dns-addr, "0.0.0.0:1053", --key-file, /state/lab/window.private, --countdown-key-file, /countdown/lab/window.private, --tls-cert, /state/lab/tls.crt, --tls-key, /state/lab/tls.key]
     depends_on:
       owner: {condition: service_completed_successfully}

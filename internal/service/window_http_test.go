@@ -250,3 +250,47 @@ func TestWindowHTTPRejectsCreationAtTheQuota(t *testing.T) {
 		t.Fatal("quota rejection changes accepted state")
 	}
 }
+
+func TestWindowHTTPDeletesAfterExactOwnerConfirmation(t *testing.T) {
+	h := newWindowHTTP(t)
+	w := httptest.NewRecorder()
+	h.handler.ServeHTTP(w, h.request(windowJSON))
+	var record window.Window
+	if err := json.Unmarshal(w.Body.Bytes(), &record); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	h.state.routes(mux, false)
+	remove := func(id, body string, change func(*http.Request)) int {
+		r := h.request(body)
+		r.Method, r.URL.Path = http.MethodDelete, "/api/v1/windows/"+id
+		change(r)
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, r)
+		return response.Code
+	}
+	keep := func(*http.Request) {}
+	confirm := `{"confirm":"` + record.ID + `"}`
+	for name, test := range map[string]struct {
+		body   string
+		change func(*http.Request)
+		want   int
+	}{
+		"anonymous":            {confirm, func(r *http.Request) { r.Header.Del("Cookie") }, 401},
+		"absent CSRF proof":    {confirm, func(r *http.Request) { r.Header.Del("X-CSRF-Token") }, 403},
+		"absent confirmation":  {`{}`, keep, 400},
+		"another confirmation": {`{"confirm":"` + strings.Repeat("a", 32) + `"}`, keep, 400},
+	} {
+		if code := remove(record.ID, test.body, test.change); code != test.want {
+			t.Fatalf("%s returns %d", name, code)
+		}
+	}
+	if _, err := h.state.windows.Get(record.ID); err != nil {
+		t.Fatalf("a rejected deletion changes the window: %v", err)
+	}
+	for _, want := range []int{204, 404} {
+		if code := remove(record.ID, confirm, keep); code != want {
+			t.Fatalf("deletion returns %d instead of %d", code, want)
+		}
+	}
+}

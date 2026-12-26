@@ -121,3 +121,35 @@ func TestServiceReadsTheConfiguredWindowZone(t *testing.T) {
 		t.Fatalf("configured server returns %d", code)
 	}
 }
+
+func TestDeleteCommandsRequireExactConfirmation(t *testing.T) {
+	state, key := t.TempDir(), windowKey(t)
+	inception := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
+	zone := []string{"--zone", "windows.example.", "--key-file", key}
+	for domain, extra := range map[string][]string{"window": zone, "switch": nil} {
+		create := append([]string{domain, "create", "--state-dir", state}, extra...)
+		if domain == "window" {
+			create = append(create, "--inception", inception.Format(time.RFC3339), "--expiration", inception.Add(time.Hour).Format(time.RFC3339))
+		}
+		var out, diagnostic bytes.Buffer
+		if code := Run(create, &out, &diagnostic); code != 0 {
+			t.Fatalf("%s create returns %d: %s", domain, code, &diagnostic)
+		}
+		var record struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &record); err != nil {
+			t.Fatal(err)
+		}
+		remove := append([]string{domain, "delete", "--state-dir", state, "--id", record.ID}, extra...)
+		if code := Run(remove, io.Discard, io.Discard); code != 2 {
+			t.Fatalf("%s delete without confirmation returns %d", domain, code)
+		}
+		remove = append(remove, "--confirm", record.ID)
+		for _, want := range []int{0, 1} {
+			if code := Run(remove, io.Discard, &diagnostic); code != want {
+				t.Fatalf("%s delete returns %d instead of %d: %s", domain, code, want, &diagnostic)
+			}
+		}
+	}
+}

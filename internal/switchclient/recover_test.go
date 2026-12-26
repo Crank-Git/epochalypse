@@ -68,6 +68,9 @@ func publicRecoveryFixture(t *testing.T) (ed25519.PublicKey, Bundle, *HTTPSRepli
 		if err != nil {
 			t.Fatal(err)
 		}
+		if err := tr.Publish(); err != nil {
+			t.Fatal(err)
+		}
 		handlers[i] = tr.Handler()
 	}
 	handlers[2] = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "offline", http.StatusServiceUnavailable) })
@@ -75,21 +78,14 @@ func publicRecoveryFixture(t *testing.T) (ed25519.PublicKey, Bundle, *HTTPSRepli
 }
 
 func TestRecoverWithholdsPlaintextForInvalidPublicMaterial(t *testing.T) {
-	for _, fault := range []string{"manifest", "certificate", "signature", "accepted", "share", "duplicate", "ciphertext", "offline"} {
+	for _, fault := range []string{"manifest", "certificate", "signature", "accepted", "share", "duplicate", "unreleased", "offline"} {
 		t.Run(fault, func(t *testing.T) {
 			owner, bundle, transport, handlers, _ := publicRecoveryFixture(t)
 			first := handlers[0]
 			handlers[0] = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				recorded := httptest.NewRecorder()
 				first.ServeHTTP(recorded, r)
-				data := recorded.Body.Bytes()
-				if r.URL.Path == "/agent/v1/public/switches/"+bundle.Plan.State.Switch+"/ciphertext" {
-					if fault == "ciphertext" {
-						data = []byte("corrupt ciphertext")
-					}
-				} else {
-					data = invalidPublicMaterial(t, fault, data)
-				}
+				data := invalidPublicMaterial(t, fault, recorded.Body.Bytes())
 				if fault == "offline" {
 					w.WriteHeader(http.StatusServiceUnavailable)
 				}
@@ -123,6 +119,8 @@ func invalidPublicMaterial(t *testing.T, fault string, data []byte) []byte {
 		manifest.Release.Signature[0] ^= 1
 	case "accepted":
 		manifest.Accepted.Signature[0] ^= 1
+	case "unreleased":
+		manifest.Release = nil
 	case "share":
 		manifest.Release.Body[len(manifest.Release.Body)-1] ^= 1
 	}

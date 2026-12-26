@@ -19,7 +19,11 @@ func (api *switchAPI) ownerControls(mux *http.ServeMux, owners *owner.Store, lab
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
-		_ = switchPage.Execute(w, records)
+		views := make([]switchView, len(records))
+		for i, record := range records {
+			views[i] = api.view(record)
+		}
+		_ = switchPage.Execute(w, views)
 	}))))
 	mux.Handle("GET /owner/switches.js", owner.SecureHandler(lab, owners.RequireOwner(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")

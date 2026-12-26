@@ -72,9 +72,10 @@ Window: identifier, public content, zone, inception, expiration, DNSKEY referenc
 
 `GET /windows/{id}` serves the public-data page with direct-authority evidence and resolver observations.
 `POST /api/v1/windows` accepts `{content,inception,expiration}` and returns 201 with the window.
+`DELETE /api/v1/windows/{id}` removes the window with its observations after confirmation and returns 204.
 `POST /api/v1/windows/{id}/observations` starts a lab run and returns 202.
 `GET /api/v1/windows/{id}/observations` returns the observations.
-CLI: `epochalypse window create`, `epochalypse window inspect`, and `epochalypse lab verify`.
+CLI: `epochalypse window create`, `epochalypse window inspect`, `epochalypse window delete`, and `epochalypse lab verify`.
 DNS: TXT, RRSIG, DNSKEY, DS, SOA, NS, and authenticated denial responses.
 Protocol sources: [RFC 4034](https://www.rfc-editor.org/rfc/rfc4034.html), sections 3.1.4 and 3.1.5;
 [RFC 4035](https://www.rfc-editor.org/rfc/rfc4035.html), sections 4.7 and 5.3.1;

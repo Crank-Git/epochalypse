@@ -25,6 +25,7 @@ var (
 	ErrNotFound    = errors.New("switch does not exist")
 	ErrIntegrity   = errors.New("invalid retained switch")
 	ErrUnavailable = errors.New("switch creation is unavailable")
+	ErrArmed       = errors.New("switch has arm evidence; delete only an unarmed draft")
 )
 
 // Input contains the owner's configured durations.

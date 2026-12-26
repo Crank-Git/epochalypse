@@ -209,6 +209,17 @@ class GoTestTests(unittest.TestCase):
                 self.assertIn("malformed event at line 2", result.stderr)
                 self.assertIn("go test -json", result.stderr)
 
+    def test_prints_compiler_diagnostics(self):
+        with tempfile.TemporaryDirectory() as directory:
+            go = Path(directory) / "go"
+            events = ('{"ImportPath":"example","Action":"build-output","Output":"undefined: missing\\n"}', '{"ImportPath":"example","Action":"build-fail"}', '{"Package":"example","Action":"fail","FailedBuild":"example"}')
+            go.write_text(f"#!{sys.executable}\nimport sys\nprint({chr(10).join(events)!r})\nsys.exit(1)\n")
+            go.chmod(0o700)
+            result = subprocess.run([sys.executable, "scripts/go_tests.py", "./..."], env=dict(os.environ, PATH=directory), capture_output=True, text=True, timeout=5)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("undefined: missing", result.stdout)
+            self.assertNotIn("malformed event", result.stderr)
+
     def test_requires_executed_tests(self):
         for actions, code, expected in (([], 0, 1), (["pass"], 0, 0), (["pass"], 1, 1), (["pass", "skip"], 0, 1), (["fail"], 1, 1)):
             with self.subTest(actions=actions):

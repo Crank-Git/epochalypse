@@ -1,7 +1,6 @@
 package service
 
 import (
-	"errors"
 	"html/template"
 	"net"
 	"net/http"
@@ -62,12 +61,8 @@ func (s *mainState) publicWindow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	record, err := s.windows.Get(id)
-	if errors.Is(err, window.ErrNotFound) {
-		observationError(w, err)
-		return
-	}
 	if err != nil {
-		observationUnavailable(w)
+		observationError(w, err)
 		return
 	}
 	evidence := s.probeAuthority(r, record)

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -20,6 +21,39 @@ func QuicknetRelay() BeaconSource {
 		Timeout:       5 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
+}
+
+type retainedBeacons struct {
+	source     BeaconSource
+	mu         sync.Mutex
+	signatures map[uint64][]byte
+}
+
+// RetainVerified keeps each verified signature for the process lifetime.
+// A round signature never changes, so a relay outage must not close a capsule that opened earlier.
+// The object quota bounds the rounds, because callers fetch rounds of retained capsules only.
+func RetainVerified(source BeaconSource) BeaconSource {
+	return &retainedBeacons{source: source, signatures: make(map[uint64][]byte)}
+}
+
+func (r *retainedBeacons) Fetch(ctx context.Context, round uint64) ([]byte, error) {
+	r.mu.Lock()
+	signature, ok := r.signatures[round]
+	r.mu.Unlock()
+	if ok {
+		return signature, nil
+	}
+	signature, err := r.source.Fetch(ctx, round)
+	if err != nil {
+		return nil, err
+	}
+	if !verifiedBeacon(round, signature) {
+		return nil, ErrIntegrity
+	}
+	r.mu.Lock()
+	r.signatures[round] = signature
+	r.mu.Unlock()
+	return signature, nil
 }
 
 // Fetch returns one bounded signature without trusting the relay's authenticity.

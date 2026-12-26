@@ -6,7 +6,7 @@ status: approved
 spec_version: 2
 created: 2026-11-04
 approved: 2026-11-04
-html_generated: 2026-11-05
+html_generated: 2026-12-26
 branch_model: dev-and-live
 visibility: public
 features:
@@ -282,7 +282,6 @@ Use these environment variables for process-level configuration:
 | EPOCHALYPSE_MAX_UPLOAD_BYTES | Limit plaintext content. | 10485760 |
 | EPOCHALYPSE_MAX_OBJECTS | Limit retained objects. | 100 |
 | EPOCHALYPSE_QUOTA_BYTES | Limit retained local content. | 1073741824 |
-| EPOCHALYPSE_LOG_LEVEL | Set log detail. | info |
 
 Configuration holds the zone name, agent endpoints, failure domains, public keys, beacon chain, and protocol version.
 Configure distinct subdomains and signing-key references for signature-window experiments and countdowns.

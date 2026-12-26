@@ -53,7 +53,7 @@ func assertPublicCountdownPage(t *testing.T, w *httptest.ResponseRecorder, recor
 }
 
 func TestPublicCountdownRejectsInvalidReads(t *testing.T) {
-	h, _, api := newCountdownAPIHTTP(t)
+	h, token, api := newCountdownAPIHTTP(t)
 	for _, row := range []struct {
 		method, path, body string
 		code               int
@@ -71,11 +71,14 @@ func TestPublicCountdownRejectsInvalidReads(t *testing.T) {
 			t.Errorf("%s %s: %d %s", row.method, row.path, w.Code, w.Body)
 		}
 	}
-	api.slots <- struct{}{}
+	api.publicSlots <- struct{}{}
 	if w := h.send(httptest.NewRequest("GET", "https://localhost/events/invalid", nil)); w.Code != 429 {
 		t.Fatalf("unbounded work: %d", w.Code)
 	}
-	<-api.slots
+	if w := h.send(countdownRequest("POST", "/api/v1/countdowns", countdownJSONInput, token)); w.Code != 201 {
+		t.Fatalf("anonymous work blocks the owner: %d %s", w.Code, w.Body)
+	}
+	<-api.publicSlots
 	_ = api.store.Close()
 	if w := h.send(httptest.NewRequest("GET", "https://localhost/events/"+strings.Repeat("a", 32), nil)); w.Code != 503 {
 		t.Fatalf("storage error: %d", w.Code)
@@ -94,7 +97,7 @@ func TestPublicCountdownRequiresTLSAndServesLocalAssets(t *testing.T) {
 			t.Fatalf("public asset: %d", w.Code)
 		}
 	}
-	api.slots = nil
+	api.publicSlots = nil
 	if w := h.send(httptest.NewRequest("GET", "https://localhost/events/invalid", nil)); w.Code != 503 {
 		t.Fatalf("unavailable admission: %d", w.Code)
 	}

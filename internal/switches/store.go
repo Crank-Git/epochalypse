@@ -94,6 +94,27 @@ func (s *Store) Get(id string) (Record, error) {
 	return record, err
 }
 
+// Delete removes one unarmed draft after exact owner confirmation.
+// Arm evidence stays, because agents can still release that switch.
+func (s *Store) Delete(ctx context.Context, id, confirmation string) error {
+	if !validID(id) || confirmation != id {
+		return ErrInput
+	}
+	return s.db.Update(func(tx *bolt.Tx) error {
+		record, err := recordAt(tx, id)
+		if err != nil {
+			return err
+		}
+		if record.State != StateDraft {
+			return ErrArmed
+		}
+		if err := tx.Bucket([]byte(installation.SwitchesBucket)).Delete([]byte(id)); err != nil {
+			return err
+		}
+		return ctx.Err()
+	})
+}
+
 // List returns a snapshot of retained drafts.
 func (s *Store) List() ([]Record, error) {
 	list := []Record{}

@@ -1,6 +1,8 @@
 package owner
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -208,6 +210,57 @@ func TestTokenAPIRequiresOwnerAndReturnsOneTimeValue(t *testing.T) {
 	for range 2 {
 		if w := request("DELETE", "/api/v1/tokens/"+result.ID, "", session); w.Code != 204 || w.Body.Len() != 0 {
 			t.Fatalf("revocation: %d %s", w.Code, w.Body)
+		}
+	}
+}
+
+func TestWebTokenListRequiresTheOwnerAndOmitsCredentials(t *testing.T) {
+	s := sessionStore(t)
+	now := time.Now()
+	grant, err := s.CreateToken(TokenRequest{Name: "automation", Scopes: []string{"read"}, ExpiresAt: now.Add(time.Hour)}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := s.SignIn([]byte("synthetic"), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256([]byte(grant.Token))
+	for _, tc := range []struct {
+		name, header, value string
+		status              int
+	}{
+		{"anonymous", "X-None", "none", 401},
+		{"bearer", "Authorization", "Bearer " + grant.Token, 401},
+		{"owner", "Cookie", cookieName + "=" + session, 200},
+	} {
+		r := httptest.NewRequest("GET", "https://localhost/api/v1/tokens", nil)
+		r.Header.Set(tc.header, tc.value)
+		w := httptest.NewRecorder()
+		s.Handler(false).ServeHTTP(w, r)
+		if w.Code != tc.status || strings.Contains(w.Body.String(), grant.ID) != (tc.status == 200) {
+			t.Fatalf("%s: %d %s", tc.name, w.Code, w.Body)
+		}
+		if strings.Contains(w.Body.String(), grant.Token) || strings.Contains(w.Body.String(), "digest") || strings.Contains(w.Body.String(), hex.EncodeToString(digest[:])) {
+			t.Fatal("the token list exposes credential material")
+		}
+	}
+}
+
+func TestAnyScopeAdmitsEachListedScopeOnly(t *testing.T) {
+	s := sessionStore(t)
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+	for scope, status := range map[string]int{"switch:checkin": 204, "switch:write": 204, "read": 403} {
+		grant, err := s.CreateToken(TokenRequest{"automation", []string{scope}, time.Now().Add(time.Hour)}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest("POST", "/resource", nil)
+		r.Header.Set("Authorization", "Bearer "+grant.Token)
+		w := httptest.NewRecorder()
+		s.RequireAnyScope(next, "switch:checkin", "switch:write").ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("scope %s returns %d", scope, w.Code)
 		}
 	}
 }

@@ -18,7 +18,7 @@ func (api *capsuleAPI) resource(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *capsuleAPI) delete(w http.ResponseWriter, r *http.Request) {
-	confirmation, err := capsuleDeleteConfirmation(w, r)
+	confirmation, err := deleteConfirmation(w, r)
 	if err != nil {
 		capsuleRequestError(w, err)
 		return
@@ -34,7 +34,7 @@ func (api *capsuleAPI) delete(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func capsuleDeleteConfirmation(w http.ResponseWriter, r *http.Request) (string, error) {
+func deleteConfirmation(w http.ResponseWriter, r *http.Request) (string, error) {
 	if len(r.Header.Values("Content-Type")) != 1 || r.Header.Get("Content-Type") != "application/json" {
 		return "", capsule.ErrInput
 	}

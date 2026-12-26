@@ -5,7 +5,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/Crank-Git/epochalypse/internal/switches"
+	"github.com/Crank-Git/epochalypse/internal/window"
 )
 
 func TestSwitchCommandCreatesAndReadsDraft(t *testing.T) {
@@ -49,6 +53,73 @@ func TestSwitchCommandUsesConfiguredDurations(t *testing.T) {
 	}
 	if record.IntervalSeconds != 7200 || record.GraceSeconds != 120 {
 		t.Fatalf("durations=%+v", record)
+	}
+}
+
+func TestSwitchCreateUsesConfiguredRetentionLimits(t *testing.T) {
+	state := t.TempDir()
+	create := func(extra ...string) (int, string) {
+		var out, diagnostic bytes.Buffer
+		code := Run(append([]string{"switch", "create", "--state-dir", state}, extra...), &out, &diagnostic)
+		return code, diagnostic.String()
+	}
+	t.Setenv("EPOCHALYPSE_MAX_OBJECTS", "1")
+	if code, diagnostic := create(); code != 0 {
+		t.Fatalf("first draft: %d %s", code, diagnostic)
+	}
+	if code, diagnostic := create(); code != 1 || !strings.Contains(diagnostic, "quota") {
+		t.Fatalf("a second draft ignores the configured limit: %d %s", code, diagnostic)
+	}
+	if code, diagnostic := create("--max-objects", "2"); code != 0 {
+		t.Fatalf("the flag does not raise the limit: %d %s", code, diagnostic)
+	}
+	if code, diagnostic := create("--max-objects", "3", "--quota-bytes", "1"); code != 1 || !strings.Contains(diagnostic, "quota") {
+		t.Fatalf("a draft ignores the byte limit: %d %s", code, diagnostic)
+	}
+	for _, command := range []string{"create", "arm"} {
+		args := []string{"switch", command, "--max-objects", "invalid"}
+		if command == "arm" {
+			args = append(args, "--plan", "p", "--owner-key", "k", "--pins", "p", "--bundle", "b")
+		}
+		var out, diagnostic bytes.Buffer
+		if code := Run(args, &out, &diagnostic); code != 2 || !strings.Contains(diagnostic.String(), "retention limits") {
+			t.Fatalf("%s accepts an invalid limit: %d %s", command, code, &diagnostic)
+		}
+	}
+}
+
+func TestProductionRefusesOnlyNewSwitchAuthority(t *testing.T) {
+	options, _, _ := armCommandFixture(t)
+	created, err := executeSwitch(options.stateDir, "", switches.Input{}, window.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EPOCHALYPSE_ENV", "production")
+	for _, args := range [][]string{
+		{"switch", "create", "--state-dir", options.stateDir},
+		{"switch", "prepare", "--state-dir", options.stateDir},
+		armCommandArguments(options),
+	} {
+		var out, diagnostic bytes.Buffer
+		if code := Run(args, &out, &diagnostic); code != 1 || out.Len() != 0 || !strings.Contains(diagnostic.String(), "production switch use is disabled") {
+			t.Fatalf("production permits %v: %d %s %s", args, code, &out, &diagnostic)
+		}
+	}
+	if _, err := os.Stat(options.bundlePath + ".intent"); !os.IsNotExist(err) {
+		t.Fatalf("refused arm writes intent: %v", err)
+	}
+	for _, args := range [][]string{
+		{"switch", "status", "--state-dir", options.stateDir, "--id", created.ID},
+		{"switch", "delete", "--state-dir", options.stateDir, "--id", created.ID, "--confirm", created.ID},
+	} {
+		var out, diagnostic bytes.Buffer
+		if code := Run(args, &out, &diagnostic); code != 0 {
+			t.Fatalf("production blocks %v: %d %s", args, code, &diagnostic)
+		}
+	}
+	var out, diagnostic bytes.Buffer
+	if Run([]string{"switch", "checkin", "--plan", options.planPath, "--owner-key", options.keyPath, "--pins", options.pinsPath, "--journal", options.bundlePath + ".checkins"}, &out, &diagnostic); strings.Contains(diagnostic.String(), "production") {
+		t.Fatalf("production blocks a check-in: %s", &diagnostic)
 	}
 }
 

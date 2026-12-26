@@ -3,6 +3,7 @@ package switches
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/Crank-Git/epochalypse/internal/installation"
 	"github.com/Crank-Git/epochalypse/internal/switchwire"
@@ -61,6 +62,34 @@ func (r Record) RenewalStatus() *RenewalStatus {
 		status.Agents = append(status.Agents, AgentEvidence{ID: a.ID, State: state})
 	}
 	return status
+}
+
+// ReleaseStatus contains the signed times of the latest confirmed authority.
+type ReleaseStatus struct {
+	Deadline int64 `json:"deadline"`
+	Boundary int64 `json:"release_boundary"`
+	// Passed reports that the agents can already publish the content. It does not prove a release.
+	Passed bool `json:"boundary_passed"`
+}
+
+// ReleaseStatus derives the earliest release boundary from authenticated retained evidence.
+func (r Record) ReleaseStatus(now time.Time) *ReleaseStatus {
+	if r.Arm == nil {
+		return nil
+	}
+	request := r.Arm.Request
+	if r.Renewal != nil {
+		request = r.Renewal.ConfirmedRequest
+		if len(r.Renewal.Receipts) == 3 {
+			request = r.Renewal.Request
+		}
+	}
+	f, err := switchwire.DecodeFrame(request.Body)
+	if err != nil {
+		return nil
+	}
+	boundary := f.State.Deadline + int64(f.State.Grace) // #nosec G115 -- The canonical frame bounds this sum.
+	return &ReleaseStatus{Deadline: f.State.Deadline, Boundary: boundary, Passed: now.Unix() >= boundary}
 }
 
 func validateRenewal(r Record, proof RenewalEvidence) (switchwire.AdmittedEnrollment, switchwire.Frame, switchwire.Frame, error) {

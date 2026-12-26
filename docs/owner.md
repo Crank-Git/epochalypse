@@ -58,15 +58,18 @@ Bearer tokens cannot authorize session deletion or token administration.
 
 ## Failed sign-in limits
 
-The server permits five failed password checks per owner identity and peer address within 15 minutes.
-The fifth failure starts a 15-minute cooldown for each limit.
+The server permits five failed password checks per source within 15 minutes.
+A source is one IPv4 address or one IPv6 /64 prefix.
+The fifth failure starts a 15-minute cooldown for that source only.
+Failures from one source do not affect sign-in from another source.
 During the cooldown, sign-in returns 429 with a generic credential error and a `Retry-After` header.
 The server rejects correct passwords during the cooldown.
 Successful sign-ins preserve failures until their window expires.
 Form and API sign-ins share the limits. Concurrent requests cannot exceed the failure allowance.
 The server uses the socket peer address. Forwarded headers cannot select another address.
 The server retains at most 1024 source entries and removes expired entries before it admits another source.
-At capacity, the server rejects a new source until an entry expires.
+At capacity, the server replaces the oldest entry, so other sources cannot block the owner.
+If a proxy forwards all requests, every client shares the source address of that proxy.
 The limits use process memory. A server restart clears them.
 
 ## Scoped tokens
@@ -82,6 +85,16 @@ epochalypse token create --state-dir var/state --name automation \
 The command writes JSON with `id` and `token` to standard output once.
 Save the token in protected storage. The database stores only its SHA-256 digest and access metadata.
 Restart the server after local token creation. A concurrent local command fails after the database lock timeout.
+
+If the token identifier is lost, stop the server and find the token by its name:
+
+```sh
+epochalypse token list --state-dir var/state
+epochalypse token revoke --state-dir var/state --id TOKEN_ID
+```
+
+The list contains the identifier, name, scopes, expiry, and creation time of each token.
+It contains no token value or digest. Run the list again to confirm the revocation.
 
 For token creation while the server runs, use the authenticated owner session:
 
@@ -114,9 +127,11 @@ Token use does not extend expiry. The server rejects a token at its expiry bound
 An invalid token returns 401. A missing scope returns 403 with a `WWW-Authenticate` bearer challenge.
 Token values in query parameters do not authorize requests.
 
+`GET /api/v1/tokens` requires the owner session and returns the same metadata as `token list`.
 `DELETE /api/v1/tokens/{id}` requires the owner session and returns 204.
 Repeated revocation returns 204. Revocation takes effect on subsequent requests without a restart.
 Revocation survives a restart. Password recovery revokes sessions and preserves scoped tokens.
+Automatic revocation can stop scheduled switch check-ins, so review the token list after each recovery.
 API tokens cannot create or revoke tokens. An explicit bearer header prevents fallback to an owner session.
 Malformed requests return 400. Bodies over 8192 bytes return 413.
 Token routes use the same TLS and error safeguards as session routes.
@@ -159,6 +174,7 @@ Runtime and deployment verification remain required before production switch use
 Agent health is `unavailable` because this summary has no verified agent observations.
 These states do not claim that an agent is healthy or that content has released.
 Use the dedicated feature pages and APIs to inspect retained objects.
+The capsule page lists each retained capsule, so the owner can manage it after a reload.
 
 ## Audit events
 

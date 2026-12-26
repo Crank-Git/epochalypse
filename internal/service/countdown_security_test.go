@@ -22,7 +22,7 @@ func newCountdownAPIHTTP(t *testing.T) (capsuleHTTPFixture, string, *countdownAP
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	api := &countdownAPI{store: store, now: func() time.Time { return *h.clock }, slots: make(chan struct{}, 1)}
+	api := &countdownAPI{store: store, now: func() time.Time { return *h.clock }, slots: make(chan struct{}, 1), publicSlots: make(chan struct{}, 1)}
 	mux := http.NewServeMux()
 	api.routes(mux, h.state.owner, false)
 	h.handler = mux

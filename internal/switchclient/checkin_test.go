@@ -22,6 +22,15 @@ type renewalReplica struct {
 	bad      string
 	cancel   context.CancelFunc
 	requests [][]byte
+	// agentTime selects each agent clock. A nil function supplies a clock ahead of every issue time.
+	agentTime func(string) (time.Time, error)
+}
+
+func (r *renewalReplica) AgentTime(_ context.Context, a switchwire.Agent) (time.Time, error) {
+	if r.agentTime == nil {
+		return time.Unix(1<<40, 0), nil
+	}
+	return r.agentTime(a.ID)
 }
 
 func (r *renewalReplica) Checkin(_ context.Context, a switchwire.Agent, request switchwire.Envelope) (switchwire.Envelope, error) {
@@ -52,27 +61,39 @@ func (r *renewalReplica) Checkin(_ context.Context, a switchwire.Agent, request 
 }
 
 func TestRenewalRequiresRetainedReceiptDurabilityBeforeNextSequence(t *testing.T) {
-	p, key, r := renewalFixture(t)
-	cause := errors.New("synthetic retained receipt sync failure")
-	recoverSync := installPersistentSyncFailure(t, "file-sync", receiptPath(r.path, 2, "agent3"), cause)
-	_, err := Renew(context.Background(), r.path, p, key, r, time.Unix(9999, 0))
-	if !errors.Is(err, cause) || len(r.requests) != 3 {
-		t.Fatalf("receipt failure: %v", err)
-	}
-	r.requests = nil
-	for range 2 {
-		_, err = Renew(context.Background(), r.path, p, key, r, time.Unix(20000, 0))
-		if !errors.Is(err, cause) || len(r.requests) != 0 {
-			t.Fatalf("unsynced receipt authorizes next sequence: sends=%d error=%v", len(r.requests), err)
-		}
-	}
-	if _, err := os.Stat(requestPath(r.path, 3)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("next intent exists before receipt durability: %v", err)
-	}
-	recoverSync()
-	result, err := Renew(context.Background(), r.path, p, key, r, time.Unix(20000, 0))
-	if err != nil || !result.Confirmed || len(r.requests) != 3 {
-		t.Fatalf("durable restart: %+v %v", result, err)
+	// A failed file sync leaves no visible receipt, so the client asks for it again.
+	for operation, resent := range map[string]int{"file-sync": 3, "directory-sync": 0} {
+		t.Run(operation, func(t *testing.T) {
+			p, key, r := renewalFixture(t)
+			cause := errors.New("synthetic retained receipt sync failure")
+			recoverSync := installPersistentSyncFailure(t, operation, receiptPath(r.path, 2, "agent3"), cause)
+			_, err := Renew(context.Background(), r.path, p, key, r, time.Unix(9999, 0))
+			if !errors.Is(err, cause) || len(r.requests) != 3 {
+				t.Fatalf("receipt failure: %v", err)
+			}
+			retained := r.requests[0]
+			for range 2 {
+				r.requests = nil
+				_, err = Renew(context.Background(), r.path, p, key, r, time.Unix(20000, 0))
+				if !errors.Is(err, cause) || len(r.requests) != resent {
+					t.Fatalf("unsynced receipt authorizes next sequence: sends=%d error=%v", len(r.requests), err)
+				}
+				for _, sent := range r.requests {
+					if !bytes.Equal(sent, retained) {
+						t.Fatal("unsynced receipt changes the retained request")
+					}
+				}
+			}
+			if _, err := os.Stat(requestPath(r.path, 3)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("next intent exists before receipt durability: %v", err)
+			}
+			recoverSync()
+			r.requests = nil
+			result, err := Renew(context.Background(), r.path, p, key, r, time.Unix(20000, 0))
+			if err != nil || !result.Confirmed || result.Deadline != 23600 || len(r.requests) != resent+3 {
+				t.Fatalf("durable restart: %+v %v", result, err)
+			}
+		})
 	}
 }
 
@@ -84,25 +105,34 @@ func TestRenewalJournalRetriesExactBytesAfterRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.Confirmed || first.B0 != 10060 || first.Bmax != 13659 || len(first.Receipts) != 2 {
-		t.Fatalf("lost receipt hides uncertainty: %+v", first)
-	}
-	if first.Agents[2].State != "uncertain" {
-		t.Fatalf("missing evidence: %+v", first.Agents)
+	assertLostReceipt(t, first)
+	second, err := Renew(context.Background(), path, p, key, r, time.Unix(20000, 0))
+	if err != nil || second.Confirmed || second.Bmax != first.Bmax {
+		t.Fatalf("unresolved retry extends the deadline: %+v %v", second, err)
 	}
 	r.lost = ""
-	second, err := Renew(context.Background(), path, p, key, r, time.Unix(20000, 0))
-	if err != nil || !second.Confirmed || second.B0 != first.Bmax {
-		t.Fatalf("restart retry: %+v %v", second, err)
+	third, err := Renew(context.Background(), path, p, key, r, time.Unix(20000, 0))
+	if err != nil || !third.Confirmed || third.Deadline != 23600 || third.B0 != third.Bmax || len(r.requests) != 12 {
+		t.Fatalf("restart retry: %+v sends=%d %v", third, len(r.requests), err)
 	}
-	for _, sent := range r.requests {
-		if !bytes.Equal(sent, r.requests[0]) {
-			t.Fatal("restart changes signed intent")
+	for i, sent := range r.requests {
+		if bytes.Equal(sent, r.requests[0]) != (i < 9) {
+			t.Fatalf("send %d changes the order of signed intent", i)
 		}
 	}
 	status, err := RenewalStatus(path, p, key.Public().(ed25519.PublicKey))
 	if err != nil || !status.Confirmed {
 		t.Fatalf("retained status: %+v %v", status, err)
+	}
+}
+
+func assertLostReceipt(t *testing.T, renewal Renewal) {
+	t.Helper()
+	if renewal.Confirmed || renewal.B0 != 10060 || renewal.Bmax != 13659 || len(renewal.Receipts) != 2 {
+		t.Fatalf("lost receipt hides uncertainty: %+v", renewal)
+	}
+	if renewal.Agents[2].State != "uncertain" || renewal.Agents[2].Error != "receipt lost" || renewal.Agents[0].Error != "" {
+		t.Fatalf("missing evidence or reason: %+v", renewal.Agents)
 	}
 }
 
@@ -207,13 +237,16 @@ func TestRenewalRequiresIntentDurabilityBeforeEverySend(t *testing.T) {
 				}
 			}
 			before, err := os.ReadFile(requestPath(r.path, 2))
-			if err != nil {
-				t.Fatal(err)
+			if errors.Is(err, os.ErrNotExist) != (operation == "file-sync") {
+				t.Fatalf("visible intent after %s failure: %v", operation, err)
 			}
 			recoverSync()
 			result, err := Renew(context.Background(), r.path, p, key, r, time.Unix(20000, 0))
-			if err != nil || !result.Confirmed || !bytes.Equal(r.requests[0], before) {
-				t.Fatalf("durable retry changes intent: %v", err)
+			if err != nil || !result.Confirmed || result.Deadline != 23600 {
+				t.Fatalf("durable retry: %+v %v", result, err)
+			}
+			if operation == "directory-sync" && !bytes.Equal(r.requests[0], before) {
+				t.Fatal("durable retry changes intent")
 			}
 		})
 	}

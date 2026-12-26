@@ -22,7 +22,7 @@ Run these commands from the repository root with Docker Compose 5.6.1:
 mkdir -p var/main-example var/cache/buildx
 export BUILDX_CONFIG="$PWD/var/cache/buildx"
 export COMPOSE_PROJECT_NAME=completed-main
-export EPOCHALYPSE_BUILD_COMMIT="$(git rev-parse HEAD)"
+export EPOCHALYPSE_BUILD_COMMIT="$(scripts/build-commit.sh)"
 python3 -c 'from pathlib import Path; Path("var/main-example/countdown-material.mjs").write_text(Path("scripts/lab_material.mjs").read_text().replace("windows.lab.invalid.","countdowns.lab.invalid."))'
 docker compose -f deploy/main/compose.yaml build web
 docker compose -f deploy/main/compose.yaml up --detach --wait --wait-timeout 60
@@ -202,8 +202,8 @@ DNSSEC keys, TLS keys, capsule keys, and the backup key have different purposes.
 | `state/v1/owner.db` | Complete bbolt database: owner identity, Argon2id password profile, sessions, tokens, and audit state. Version 1 records. |
 | `state/v1/windows.db` | Complete bbolt installation database, including every bucket below. |
 | `config/main.json` | Exact version 1 settings, including both zones, public origin, resolver provenance, and applicable content limits. |
-| `keys/window.private`, `keys/window.key` | Original algorithm 13 BIND pair; private-key format v1.3. |
-| `keys/countdown.private`, `keys/countdown.key` | Separate algorithm 13 BIND pair; private-key format v1.3. |
+| `keys/window.private`, `keys/window.key` | Original algorithm 13 BIND pair; private-key format v1.3. Required only with a configured window zone. |
+| `keys/countdown.private`, `keys/countdown.key` | Separate algorithm 13 BIND pair; private-key format v1.3. Required only with a configured countdown zone. |
 | `tls/fullchain.pem`, `tls/private.pem` | PEM certificate chain and separate TLS private key for the deployment. |
 | Backup metadata | Source commit, archive format version, UTC snapshot time, included paths, sizes, digests, numeric ownership, and selected limits. |
 
@@ -238,6 +238,9 @@ It records numeric file ownership and copies files into a private temporary dire
 The caller must call the returned archive's `Close` method to remove these copies.
 Keep configuration and key writers stopped throughout the call. Database locks do not control those files.
 The `backup create` command copies this stopped installation into an encrypted archive.
+Before encryption, it applies every content check that `backup restore` applies.
+A failure reports `the source fails the restore checks` and creates no archive.
+An installation without a DNS zone needs no key files. Retained window state requires its window zone and key pair.
 The internal `owner.ValidateSnapshot` function checks a read transaction from a private, authenticated owner database copy.
 It requires the four version 1 owner buckets and their supported record formats.
 It checks the password profile, credential owner identifiers, token digests and scopes, and audit sequences.
@@ -250,7 +253,8 @@ The archive's `Install` method completes validation before it publishes a fresh 
 Supply a destination path, an expected source commit, and the destination service's numeric user and group identifiers.
 The expected commit must match the separately retained executable artifact.
 Installation rejects existing destinations, including empty directories and links.
-It validates all six installation buckets through the existing domain decoders in a read-only transaction.
+It validates every installation bucket through the existing domain decoders in a read-only transaction.
+The plaintext limit applies only to new capsules. A lower limit does not prevent the restore of a larger retained capsule.
 It requires the original window DNSKEY binding and authenticated capsule private state.
 It checks the archived quotas, version 1 settings, separate DNSSEC pairs, and matching TLS certificate and key.
 It rejects changed authenticated files and unsupported numeric ownership before publication.
@@ -363,6 +367,8 @@ This procedure makes no live-agent monotonic-state or switch recovery claim.
 Check HTTPS with hostname verification, `/healthz`, `/version`, both direct DNS transports, and local anchors before release.
 `/healthz` proves process liveness only. Use the [readiness checks](readiness.md) for state, configuration, and agent clock evidence.
 Use feature reads and an isolated backup/restore exercise for the applicable state checks.
+For an HTTP 503 response, find its `request_id` in the stderr log of the main service. The matching line contains the cause.
+The service writes at most ten of these lines each second.
 Promote `dev` to `main` only through the separate owner-approved step. This guide grants no production promotion approval.
 Follow the [promotion procedure](promotion.md) to retain exact commit, CI, service, host, and compatibility evidence.
 Use the [complete status command](demo.md#complete-deployment-status) for the full switch inventory.

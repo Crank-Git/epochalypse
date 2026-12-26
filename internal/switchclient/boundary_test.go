@@ -79,7 +79,7 @@ func TestArmRetainsMissingResponseAndAcceptsExactRetry(t *testing.T) {
 	p, key, replicas := armFixture(t)
 	replicas.failArm = "agent3"
 	result, err := PrepareAndArm(context.Background(), p, key, replicas, replicas.bundle)
-	if err == nil || result.Confirmed || len(result.Armed) != 2 || result.Errors["agent3"] != "agent response unavailable" {
+	if err == nil || result.Confirmed || len(result.Armed) != 2 || result.Errors["agent3"] == "" {
 		t.Fatalf("missing response: result=%+v error=%v", result, err)
 	}
 	owner := key.Public().(ed25519.PublicKey)

@@ -283,9 +283,14 @@ func TestSlowPublicOutputPreservesPublisherAccessAndBoundsRequests(t *testing.T)
 		}
 	}
 	w := httptest.NewRecorder()
-	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/agent/v1/public/switches/switch-1", nil))
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/agent/v1/public/switches/switch-1/ciphertext", nil))
 	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("request capacity status=%d", w.Code)
+	}
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/agent/v1/public/switches/switch-1", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("slow downloads block the recovery manifest: %d", w.Code)
 	}
 	done := make(chan error, 1)
 	go func() { done <- tr.Publish() }()

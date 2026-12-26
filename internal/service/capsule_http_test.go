@@ -60,7 +60,7 @@ func newCapsuleHTTP(t *testing.T) capsuleHTTPFixture {
 		t.Fatal(err)
 	}
 	clock := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
-	api := &capsuleAPI{store: store, now: func() time.Time { return clock }, slots: make(chan struct{}, 4), timeout: 10 * time.Second}
+	api := &capsuleAPI{store: store, now: func() time.Time { return clock }, slots: make(chan struct{}, 4), publicSlots: make(chan struct{}, 4), timeout: 10 * time.Second}
 	mux := http.NewServeMux()
 	api.routes(mux, state.owner, false)
 	return capsuleHTTPFixture{state, store, api, mux, &clock, session, proof.Token, response.Result().Cookies()[0], grant.Token}

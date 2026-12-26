@@ -60,7 +60,7 @@ Each route requires the owner session or a `countdown:write` token.
 Session mutations require CSRF proof. Production HTTP requests require TLS.
 Creation limits the JSON body to 4096 bytes. Unknown fields and additional JSON documents fail.
 Inspection and deletion accept no request body. Each route rejects query parameters.
-Four request slots and explicit deadlines bound concurrent work.
+Four request slots and explicit deadlines bound concurrent owner work.
 The shared error response reports invalid input, unavailable state, cancellation, and exhausted quota.
 The store checks cancellation before the transaction commits each mutation.
 
@@ -71,8 +71,10 @@ The Chromium check creates an event with keyboard input, checks rejected times, 
 Offline CLI inspection verifies the retained event after service shutdown.
 
 `authority.NewCountdown` serves the separate signed zone through the main DNS listeners.
-Each query reads a current store snapshot and renews ordinary signatures.
+Each query reads one committed event and signs only the records in its response.
 The authority serves DNSKEY, NS, SOA, and signed denial records for this zone.
+Denial uses synthesized NSEC names, as [RFC 4470](https://www.rfc-editor.org/rfc/rfc4470.html) permits.
+A denial therefore reveals no other event name, and a zone walk cannot list the events.
 Window TXT records retain their owner's explicit signature window.
 The authority computes `max(0, floor(event_time - authoritative_now))` for each query.
 It caps the result at 2147483647 seconds, including after a clock rollback.
@@ -88,6 +90,7 @@ Use the same clock sample for both values. Preserve subsecond precision before t
 `TestCountdownResolversValidateLoweredTTL` checks the production authority through three pinned validators.
 Strict Unbound and default Unbound 1.22.0 accept the lowered TTL with DNSSEC validation.
 BIND 9.20.24 accepts it with DNSSEC validation.
+Each validator also accepts the synthesized denial for absent names and absent types.
 All three preserve the absolute TXT event and accept completed events with TTL zero.
 For a one-year event, Unbound returns 86400 seconds and BIND returns approximately 172800 seconds.
 The authority returns the remaining year. RFC 4035 permits recursive caps from signature expiration and local policy.
@@ -96,7 +99,7 @@ Recursive TTL values remain advisory. Prefetch and stale answers cannot change t
 `GET /events/{id}` serves the public countdown without owner authorization.
 `GET /api/v1/public/countdowns/{id}` returns the record and its `server_now` and `authoritative_ttl` sample.
 Both routes require HTTPS outside the local lab. Both routes permit only GET.
-The routes share bounded work admission and response deadlines with the owner API.
+The routes use four request slots that are separate from the owner API, and the same response deadlines.
 Public reads preserve the retained event and consume no retained-state quota.
 
 The page computes remaining whole seconds from the absolute event time and a server clock sample.

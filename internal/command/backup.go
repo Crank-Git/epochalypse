@@ -51,6 +51,14 @@ func runBackup(ctx context.Context, args []string, stdout, stderr io.Writer) int
 	return 0
 }
 
+func (o backupOptions) validCreate() bool {
+	return o.source != "" && o.output != "" && o.recipient != "" && o.maxObjects > 0 && o.quota > 0
+}
+
+func (o backupOptions) validRestore() bool {
+	return o.input != "" && o.destination != "" && o.identity != "" && o.uid >= 0 && o.gid >= 0
+}
+
 func parseBackupOptions(args []string, stderr io.Writer) (backupOptions, error) {
 	var options backupOptions
 	flags := flag.NewFlagSet("backup "+args[1], flag.ContinueOnError)
@@ -66,9 +74,9 @@ func parseBackupOptions(args []string, stderr io.Writer) (backupOptions, error) 
 	if err := flags.Parse(args[2:]); err != nil {
 		return options, err
 	}
-	valid := options.source != "" && options.output != "" && options.recipient != "" && options.maxObjects > 0 && options.quota > 0
+	valid := options.validCreate()
 	if args[1] == "restore" {
-		valid = options.input != "" && options.destination != "" && options.identity != "" && options.uid >= 0 && options.gid >= 0
+		valid = options.validRestore()
 	}
 	if flags.NArg() != 0 || options.commit == "" || options.limits.MaxBytes < 1 || !valid {
 		err := errors.New("backup requires the documented flags and positive limits")
@@ -108,6 +116,9 @@ func createBackup(ctx context.Context, options backupOptions) (result backup.Arc
 		return result, err
 	}
 	defer func() { err = errors.Join(err, result.Close()) }()
+	if err = result.Validate(ctx, options.limits); err != nil {
+		return result, fmt.Errorf("the source fails the restore checks: %w", err)
+	}
 	err = backup.SealFile(ctx, options.output, result, recipient, options.limits)
 	return result, err
 }

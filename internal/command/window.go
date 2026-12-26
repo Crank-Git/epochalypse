@@ -1,11 +1,13 @@
 package command
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"time"
 
@@ -13,8 +15,8 @@ import (
 )
 
 func runWindow(args []string, stdout, stderr io.Writer) int {
-	if len(args) < 2 || (args[1] != "create" && args[1] != "inspect") {
-		_, _ = fmt.Fprintln(stderr, "use window create or window inspect with --zone and --key-file; stop the main server first")
+	if len(args) < 2 || !slices.Contains([]string{"create", "inspect", "delete"}, args[1]) {
+		_, _ = fmt.Fprintln(stderr, "use window create, window inspect, or window delete with --zone and --key-file; stop the main server first")
 		return 2
 	}
 	flags := flag.NewFlagSet("window "+args[1], flag.ContinueOnError)
@@ -25,7 +27,7 @@ func runWindow(args []string, stdout, stderr io.Writer) int {
 	maxObjects := flags.String("max-objects", envDefault("EPOCHALYPSE_MAX_OBJECTS", "100"), "Maximum retained content objects")
 	maxBytes := flags.String("quota-bytes", envDefault("EPOCHALYPSE_QUOTA_BYTES", "1073741824"), "Maximum retained content bytes and pending reservations")
 	var input window.Input
-	id := ""
+	id, confirm := "", ""
 	if args[1] == "create" {
 		flags.StringVar(&input.Content, "content", "", "Public TXT content, at most 512 UTF-8 bytes")
 		flags.StringVar(&input.Inception, "inception", "", "Explicit inception in whole UTC seconds")
@@ -33,11 +35,14 @@ func runWindow(args []string, stdout, stderr io.Writer) int {
 	} else {
 		flags.StringVar(&id, "id", "", "Public window identifier")
 	}
+	if args[1] == "delete" {
+		flags.StringVar(&confirm, "confirm", "", "Repeat the exact identifier; deletion includes the observation runs")
+	}
 	if err := flags.Parse(args[2:]); err != nil {
 		return 2
 	}
-	if flags.NArg() != 0 || *zone == "" || *keyFile == "" || (args[1] == "inspect" && id == "") {
-		_, _ = fmt.Fprintln(stderr, "set --zone, --key-file, and the window fields; use flags only")
+	if flags.NArg() != 0 || *zone == "" || *keyFile == "" || !validWindowID(args[1], id, confirm) {
+		_, _ = fmt.Fprintln(stderr, "set --zone, --key-file, and the window fields; repeat the identifier in --confirm to delete; use flags only")
 		return 2
 	}
 	limits, err := parseWindowLimits(*maxObjects, *maxBytes)
@@ -45,7 +50,7 @@ func runWindow(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}
-	record, err := executeWindow(*state, *zone, *keyFile, id, input, limits)
+	record, err := executeWindow(*state, *zone, *keyFile, id, confirm, input, limits)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1
@@ -56,7 +61,7 @@ func runWindow(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func executeWindow(state, zone, keyFile, id string, input window.Input, limits window.Limits) (window.Window, error) {
+func executeWindow(state, zone, keyFile, id, confirm string, input window.Input, limits window.Limits) (window.Window, error) {
 	signer, err := window.LoadSigner(zone, keyFile)
 	if err != nil {
 		return window.Window{}, err
@@ -67,9 +72,23 @@ func executeWindow(state, zone, keyFile, id string, input window.Input, limits w
 	}
 	defer func() { _ = store.Close() }()
 	if id != "" {
-		return store.Get(id)
+		record, err := store.Get(id)
+		if err == nil && confirm != "" {
+			err = store.Delete(context.Background(), id, confirm)
+		}
+		return record, err
 	}
 	return store.Create(input, time.Now())
+}
+
+func validWindowID(command, id, confirm string) bool {
+	return command == "create" || id != "" && (command != "delete" || confirm == id)
+}
+
+// retentionFlags gives each command the same limits as the main server.
+func retentionFlags(flags *flag.FlagSet, objects, bytes *string) {
+	flags.StringVar(objects, "max-objects", envDefault("EPOCHALYPSE_MAX_OBJECTS", "100"), "Maximum retained objects")
+	flags.StringVar(bytes, "quota-bytes", envDefault("EPOCHALYPSE_QUOTA_BYTES", "1073741824"), "Maximum retained bytes")
 }
 
 func parseWindowLimits(objects, bytes string) (window.Limits, error) {

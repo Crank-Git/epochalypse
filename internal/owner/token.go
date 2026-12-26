@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -96,6 +97,35 @@ func (s *Store) CreateToken(request TokenRequest, now time.Time) (TokenGrant, er
 		return TokenGrant{}, err
 	}
 	return grant, nil
+}
+
+// Token contains token metadata without the token value or its digest.
+type Token struct {
+	ID string `json:"id"`
+	TokenRequest
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// Tokens returns the metadata of every retained token in creation order.
+// The owner needs the identifier to revoke a token whose creation response is lost.
+// The caller must authorize owner administration before this call.
+func (s *Store) Tokens() ([]Token, error) {
+	tokens := []Token{}
+	err := s.db.View(func(tx *bolt.Tx) error {
+		return tx.Bucket(tokenBucket).ForEach(func(_, data []byte) error {
+			var record tokenRecord
+			if err := json.Unmarshal(data, &record); err != nil {
+				return errors.New("invalid token state")
+			}
+			tokens = append(tokens, Token{record.ID, record.TokenRequest, record.CreatedAt})
+			return nil
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(tokens, func(a, b Token) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	return tokens, nil
 }
 
 func validTokenID(id string) bool {

@@ -90,6 +90,12 @@ func TestPublicReleasePersistsDisclosureAtAcceptedBoundary(t *testing.T) {
 		t.Fatal("share precedes accepted boundary")
 	}
 	now++
+	if early := get(); early.Code != http.StatusOK || bytes.Contains(early.Body.Bytes(), []byte(`"release":{`)) {
+		t.Fatalf("public read releases the share: %d", early.Code)
+	}
+	if err := tr.Publish(); err != nil {
+		t.Fatal(err)
+	}
 	after := get()
 	if after.Code != http.StatusOK {
 		t.Fatalf("public release status = %d", after.Code)

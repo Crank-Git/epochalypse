@@ -147,16 +147,21 @@ func (t Timelock) OpenKey(ctx context.Context, source BeaconSource, now time.Tim
 	if err := ctx.Err(); err != nil {
 		return [32]byte{}, err
 	}
-	network := newPinnedNetwork(t.Round)
-	if len(signature) != 48 || network.scheme.VerifyBeacon(&chain.Beacon{Round: t.Round, Signature: signature}, network.key) != nil {
+	if !verifiedBeacon(t.Round, signature) {
 		return [32]byte{}, ErrIntegrity
 	}
+	network := newPinnedNetwork(t.Round)
 	network.signature = signature
 	var output keyBuffer
 	if err := tlock.New(network).Strict().Decrypt(&output, bytes.NewReader(data)); err != nil || output.used != 32 {
 		return [32]byte{}, ErrIntegrity
 	}
 	return output.key, nil
+}
+
+func verifiedBeacon(round uint64, signature []byte) bool {
+	network := newPinnedNetwork(round)
+	return len(signature) == 48 && network.scheme.VerifyBeacon(&chain.Beacon{Round: round, Signature: signature}, network.key) == nil
 }
 
 type keyBuffer struct {

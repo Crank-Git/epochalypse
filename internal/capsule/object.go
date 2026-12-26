@@ -146,11 +146,21 @@ func compactParts(object string) ([5]string, error) {
 	return parts, nil
 }
 
+// base64Digits maps each URL-safe character to its value and each other byte to -1.
+var base64Digits = func() (digits [256]int8) {
+	for i := range digits {
+		digits[i] = -1
+	}
+	for value, character := range []byte("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") {
+		digits[character] = int8(value) // #nosec G115 -- The alphabet has 64 characters.
+	}
+	return digits
+}()
+
 func canonicalBase64(segment string) bool {
-	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
-	last := 0
+	last := int8(0)
 	for i := range len(segment) {
-		last = strings.IndexByte(alphabet, segment[i])
+		last = base64Digits[segment[i]]
 		if last < 0 {
 			return false
 		}

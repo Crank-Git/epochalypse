@@ -34,9 +34,12 @@ func runSwitchCheckin(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	// A retained request, three agent times, and a fresh request need at most 35 seconds.
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
-	result, err := switchclient.Renew(ctx, *journal, inputs.plan, inputs.key, &switchclient.HTTPSReplica{Pins: inputs.pins}, time.Now())
+	replica := &switchclient.HTTPSReplica{Pins: inputs.pins}
+	result, err := switchclient.Renew(ctx, *journal, inputs.plan, inputs.key, replica, time.Now())
+	reportAgents(stderr, replica, addAgentCapacity(&result, replica))
 	if *evidence != "" && len(result.Request.Body) > 0 {
 		if exportErr := writeRenewalEvidence(*evidence, result); exportErr != nil {
 			_, _ = fmt.Fprintln(stderr, exportErr)
@@ -44,6 +47,21 @@ func runSwitchCheckin(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	return writeRenewalResult(stdout, stderr, result, err)
+}
+
+// addAgentCapacity completes the public result and returns the reason for each uncertain agent.
+func addAgentCapacity(result *switchclient.Renewal, replica *switchclient.HTTPSReplica) map[string]string {
+	failures := map[string]string{}
+	for i := range result.Agents {
+		a := &result.Agents[i]
+		if a.Error != "" {
+			failures[a.ID] = a.Error
+		}
+		if remaining, ok := replica.RemainingCheckins(a.ID); ok {
+			a.RemainingCheckins = &remaining
+		}
+	}
+	return failures
 }
 
 func writeRenewalEvidence(path string, result switchclient.Renewal) error {

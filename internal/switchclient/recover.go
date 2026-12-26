@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -32,64 +33,65 @@ func Recover(ctx context.Context, bundle Bundle, owner ed25519.PublicKey, source
 	defer cancel()
 	results := make(chan recoveredAgent, 3)
 	for _, a := range enrollment.Agents {
-		go func() { results <- source.recoverAgent(ctx, a, bundle, enrollment) }()
+		go func() {
+			share, err := source.recoverAgent(ctx, a, bundle, enrollment)
+			results <- recoveredAgent{id: a.ID, share: share, err: err}
+		}()
 	}
-	var valid []recoveredAgent
+	var shares [][]byte
+	var failures []error
 	defer func() {
-		for _, result := range valid {
-			clear(result.share)
+		for _, share := range shares {
+			clear(share)
 		}
 	}()
 	for range enrollment.Agents {
 		result := <-results
-		if result.err == nil {
-			valid = append(valid, result)
+		if result.err != nil {
+			failures = append(failures, fmt.Errorf("agent %s: %w", result.id, result.err))
+			continue
 		}
+		shares = append(shares, result.share)
 	}
-	for i := range valid {
-		for j := i + 1; j < len(valid); j++ {
-			plaintext, err := switchcontent.Recover(valid[i].ciphertext, [][]byte{valid[i].share, valid[j].share})
+	for i := range shares {
+		for j := i + 1; j < len(shares); j++ {
+			// The validated bundle holds the ciphertext, so a slow connection needs only the small manifests.
+			plaintext, err := switchcontent.Recover(bundle.Plan.Ciphertext, [][]byte{shares[i], shares[j]})
 			if err == nil {
 				return plaintext, nil
 			}
+			failures = append(failures, err)
 		}
 	}
-	return nil, errors.New("two authenticated release shares are unavailable")
+	return nil, fmt.Errorf("two authenticated release shares are unavailable: %w", errors.Join(failures...))
 }
 
 type recoveredAgent struct {
-	share, ciphertext []byte
-	err               error
+	id    string
+	share []byte
+	err   error
 }
 
-func (h *HTTPSReplica) recoverAgent(ctx context.Context, a switchwire.Agent, b Bundle, enrollment switchwire.AdmittedEnrollment) recoveredAgent {
-	manifestBytes, err := h.publicGet(ctx, a, b.Plan.State.Switch, "", 64<<10)
+func (h *HTTPSReplica) recoverAgent(ctx context.Context, a switchwire.Agent, b Bundle, enrollment switchwire.AdmittedEnrollment) ([]byte, error) {
+	manifestBytes, err := h.publicManifest(ctx, a, b.Plan.State.Switch)
 	if err != nil {
-		return recoveredAgent{err: err}
+		return nil, err
 	}
 	var manifest switchwire.PublicManifest
 	d := json.NewDecoder(bytes.NewReader(manifestBytes))
 	d.DisallowUnknownFields()
 	if d.Decode(&manifest) != nil || d.Decode(&struct{}{}) != io.EOF {
-		return recoveredAgent{err: errors.New("invalid public manifest")}
+		return nil, errors.New("invalid public manifest")
 	}
-	share, err := validatePublicManifest(manifest, a, b, enrollment)
-	if err != nil {
-		return recoveredAgent{err: err}
-	}
-	ciphertext, err := h.publicGet(ctx, a, b.Plan.State.Switch, "/ciphertext", 11<<20)
-	if err != nil {
-		return recoveredAgent{err: err}
-	}
-	if err := switchcontent.ValidateBinding(ciphertext, b.Plan.State.Key, b.Plan.State.Content); err != nil {
-		return recoveredAgent{err: err}
-	}
-	return recoveredAgent{share: share, ciphertext: ciphertext}
+	return validatePublicManifest(manifest, a, b, enrollment)
 }
 
 func validatePublicManifest(m switchwire.PublicManifest, a switchwire.Agent, b Bundle, enrollment switchwire.AdmittedEnrollment) ([]byte, error) {
-	if m.Version != 1 || !bytes.Equal(m.Certificate, b.Plan.Certificate) || !bytes.Equal(m.CertificateSignature, b.Plan.CertificateSignature) || m.Release == nil {
-		return nil, errors.New("public enrollment or release is invalid")
+	if m.Version != 1 || !bytes.Equal(m.Certificate, b.Plan.Certificate) || !bytes.Equal(m.CertificateSignature, b.Plan.CertificateSignature) {
+		return nil, errors.New("public enrollment is invalid")
+	}
+	if m.Release == nil {
+		return nil, errors.New("the agent publishes no release")
 	}
 	accepted, err := switchwire.VerifyOwnerRequest(m.Accepted, enrollment)
 	if err != nil || (accepted.Operation != switchwire.OperationArm && accepted.Operation != switchwire.OperationCheckin) || accepted.Phase != switchwire.PhaseArmed || !validPublicSuccessor(b.Plan.State, accepted.State) {
@@ -108,7 +110,8 @@ func validPublicSuccessor(before, after switchwire.State) bool {
 	return before == after && after.Sequence >= seq && after.Deadline >= deadline
 }
 
-func (h *HTTPSReplica) publicGet(ctx context.Context, a switchwire.Agent, id, suffix string, limit int64) ([]byte, error) {
+func (h *HTTPSReplica) publicManifest(ctx context.Context, a switchwire.Agent, id string) ([]byte, error) {
+	const limit = 64 << 10
 	transport, err := h.transport(a)
 	if err != nil {
 		return nil, err
@@ -118,23 +121,26 @@ func (h *HTTPSReplica) publicGet(ctx context.Context, a switchwire.Agent, id, su
 	if err != nil || endpoint.RawQuery != "" {
 		return nil, errors.New("invalid public endpoint")
 	}
-	endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/agent/v1/public/switches/" + id + suffix
+	endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/agent/v1/public/switches/" + id
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
 		return nil, errors.New("invalid public request")
 	}
-	client := &http.Client{Transport: transport, Timeout: 5 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return errors.New("public redirect refused") }}
+	client := &http.Client{Transport: transport, Timeout: h.timeout("recover"), CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return errors.New("public redirect refused") }}
 	response, err := client.Do(request)
 	if err != nil {
-		return nil, errors.New("public HTTPS request failed")
+		return nil, fmt.Errorf("public HTTPS request fails: %w", err)
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
-		return nil, errors.New("public data is unavailable")
+		return nil, statusError(response)
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
-	if err != nil || int64(len(data)) > limit {
-		return nil, errors.New("public data exceeds limit or read fails")
+	if err != nil {
+		return nil, fmt.Errorf("read public manifest: %w", err)
+	}
+	if len(data) > limit {
+		return nil, errors.New("public manifest exceeds limit")
 	}
 	return data, nil
 }

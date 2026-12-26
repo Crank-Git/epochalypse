@@ -66,9 +66,14 @@ func TestMainStateRecoversRunsBeforeJobAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	state.close()
+	assertDrainedRuns(t, config, w.ID)
+}
+
+func assertDrainedRuns(t *testing.T, config Config, id string) {
+	t.Helper()
 	store := reopenServiceWindows(t, config)
 	defer func() { _ = store.Close() }()
-	runs, _, err = store.ListRuns(w.ID, "")
+	runs, _, err := store.ListRuns(id, "")
 	if err != nil || len(runs) != 2 {
 		t.Fatal("shutdown loses an accepted run", err)
 	}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Crank-Git/epochalypse/internal/switchcontent"
@@ -26,10 +27,14 @@ func (t *Transitions) publish() error {
 	if err != nil {
 		return err
 	}
-	if current.PossibleDisclosure {
-		return t.validateRelease(current)
-	}
-	if current.Phase != switchwire.PhaseArmed {
+	if current.PossibleDisclosure || current.Phase != switchwire.PhaseArmed {
+		// This sample supplies only readiness, because no release decision depends on it.
+		if t.clock != nil {
+			_, _ = t.readClock()
+		}
+		if current.PossibleDisclosure {
+			return t.validateRelease(current)
+		}
 		return nil
 	}
 	if err := validateArmedState(t, current); err != nil {
@@ -129,7 +134,20 @@ func (t *Transitions) servePublic(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	slots := t.manifestSlots
+	if strings.HasSuffix(r.URL.Path, "/ciphertext") {
+		slots = t.downloadSlots
+	}
+	if !reserve(w, slots) {
+		return
+	}
+	release := sync.OnceFunc(func() { <-slots })
+	defer release()
 	data, contentType, status := t.publicResponse(r)
+	if slots == t.manifestSlots {
+		// A slow reader must not hold the capacity that recovery needs.
+		release()
+	}
 	if status != http.StatusOK {
 		http.Error(w, "agent publication is unavailable", status)
 		return
@@ -139,18 +157,22 @@ func (t *Transitions) servePublic(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
+// publicResponse reads committed state and makes no release decision.
+// Only the publisher and the owner can cause a clock sample.
 func (t *Transitions) publicResponse(r *http.Request) ([]byte, string, int) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if err := t.publish(); err != nil {
-		return nil, "", http.StatusServiceUnavailable
-	}
 	state, err := t.journal.Snapshot()
 	if err != nil {
 		return nil, "", http.StatusServiceUnavailable
 	}
 	if state.Phase != switchwire.PhaseArmed {
 		return nil, "", http.StatusNotFound
+	}
+	validate := t.validateRelease
+	if !state.PossibleDisclosure {
+		validate = func(state State) error { return validateArmedState(t, state) }
+	}
+	if state.UnsafeClock || validate(state) != nil {
+		return nil, "", http.StatusServiceUnavailable
 	}
 	accepted, err := switchwire.ReadEnvelope(bytes.NewReader(state.AcceptedRequest))
 	if err != nil {

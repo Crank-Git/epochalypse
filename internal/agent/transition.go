@@ -10,8 +10,11 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"filippo.io/age"
 	"github.com/Crank-Git/epochalypse/internal/switchcontent"
@@ -21,6 +24,8 @@ import (
 const (
 	maxSwitchCiphertext = 11 << 20
 	maxTransitionBody   = 16 << 20
+	// An arm or check-in request contains one signed envelope without content.
+	maxOwnerBody = 64 << 10
 )
 
 var (
@@ -38,19 +43,28 @@ type TransitionConfig struct {
 	SigningKey          ed25519.PrivateKey
 	AgeIdentity         string
 	ReadClock           func() (Reading, error)
+	// Report receives the cause of each rejected owner request. The HTTP response hides that cause.
+	Report func(error)
 }
 
 // Transitions serializes authenticated preparation and arm operations.
 type Transitions struct {
-	mu           sync.Mutex
-	journal      *Journal
-	enrollment   switchwire.AdmittedEnrollment
-	enrollmentB  []byte
-	agentID      string
-	signingKey   ed25519.PrivateKey
-	ageIdentity  *age.X25519Identity
-	clock        func() (Reading, error)
-	requestSlots chan struct{}
+	mu          sync.Mutex
+	journal     *Journal
+	enrollment  switchwire.AdmittedEnrollment
+	enrollmentB []byte
+	agentID     string
+	signingKey  ed25519.PrivateKey
+	ageIdentity *age.X25519Identity
+	clock       func() (Reading, error)
+	clockReady  atomic.Bool
+	lastReading Reading
+	lastSample  time.Time
+	// Separate slots prevent anonymous requests from blocking a check-in.
+	// A blocked check-in causes the release of the content.
+	prepareSlots, manifestSlots, downloadSlots, replaySlots chan struct{}
+	report                                                  func(error)
+	lastReplayReport                                        atomic.Int64
 }
 
 type transitionRequest struct {
@@ -87,9 +101,10 @@ func NewTransitions(config TransitionConfig) (*Transitions, error) {
 		return nil, err
 	}
 	return &Transitions{
-		requestSlots: make(chan struct{}, 2),
-		journal:      config.Journal, enrollment: enrollment, enrollmentB: enrollmentBytes,
-		agentID: config.AgentID, signingKey: ed25519.PrivateKey(bytes.Clone(config.SigningKey)), ageIdentity: identity, clock: config.ReadClock,
+		prepareSlots: make(chan struct{}, 2), manifestSlots: make(chan struct{}, 2),
+		downloadSlots: make(chan struct{}, 2), replaySlots: make(chan struct{}, 1),
+		journal: config.Journal, enrollment: enrollment, enrollmentB: enrollmentBytes,
+		agentID: config.AgentID, signingKey: ed25519.PrivateKey(bytes.Clone(config.SigningKey)), ageIdentity: identity, clock: config.ReadClock, report: config.Report,
 	}, nil
 }
 
@@ -187,7 +202,15 @@ func (t *Transitions) retryArm(current State, frame switchwire.Frame, requestByt
 			return switchwire.Envelope{}, err
 		}
 	}
-	if err := t.checkClock(current); err != nil {
+	assess := t.assessClock
+	if len(current.Receipt) != 0 {
+		assess = t.retainedClock
+	}
+	reading, err := assess(current)
+	if err != nil {
+		return switchwire.Envelope{}, err
+	}
+	if err := t.validateClockBoundary(frame, reading); err != nil {
 		return switchwire.Envelope{}, err
 	}
 	if len(current.Receipt) != 0 {
@@ -265,13 +288,6 @@ func (t *Transitions) serveTransition(w http.ResponseWriter, r *http.Request) {
 	if t.journal.config.LabOnlySyntheticStorage {
 		w.Header().Set("X-Epochalypse-Storage", "lab-only-synthetic-unverified")
 	}
-	select {
-	case t.requestSlots <- struct{}{}:
-		defer func() { <-t.requestSlots }()
-	default:
-		http.Error(w, "agent request capacity is unavailable", http.StatusServiceUnavailable)
-		return
-	}
 	if strings.HasPrefix(r.URL.Path, "/agent/v1/public/switches/") {
 		t.servePublic(w, r)
 		return
@@ -285,7 +301,20 @@ func (t *Transitions) serveTransition(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	input, err := readTransitionRequest(w, r)
+	t.serveOwnerRequest(w, r, pathID, operation)
+}
+
+func (t *Transitions) serveOwnerRequest(w http.ResponseWriter, r *http.Request, pathID, operation string) {
+	limit := int64(maxOwnerBody)
+	if operation == "prepare" {
+		// Only this operation reads a large body before it verifies the owner signature.
+		if !reserve(w, t.prepareSlots) {
+			return
+		}
+		defer func() { <-t.prepareSlots }()
+		limit = maxTransitionBody
+	}
+	input, err := readTransitionRequest(w, r, limit)
 	if err != nil {
 		status := http.StatusBadRequest
 		var sizeErr *http.MaxBytesError
@@ -300,19 +329,79 @@ func (t *Transitions) serveTransition(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "switch request does not match path", http.StatusBadRequest)
 		return
 	}
+	replayed := t.replayed(input.Request, frame)
+	if replayed {
+		if !reserve(w, t.replaySlots) {
+			return
+		}
+		defer func() { <-t.replaySlots }()
+	}
 	response, err := t.dispatchTransition(operation, input)
 	if err != nil {
-		status := http.StatusConflict
-		if errors.Is(err, ErrClock) || errors.Is(err, ErrTransitionUnavailable) {
-			status = http.StatusServiceUnavailable
-		}
-		http.Error(w, "switch transition rejected", status)
+		t.reportRejection(operation, err, replayed)
+		status, message := rejection(err)
+		http.Error(w, message, status)
 		return
+	}
+	if remaining, armed := t.journal.remainingCheckins(); armed {
+		w.Header().Set(switchwire.RemainingCheckinsHeader, strconv.FormatUint(remaining, 10))
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(response); err != nil {
 		return
 	}
+}
+
+// rejection selects a fixed public message. The cause can contain local clock details.
+func rejection(err error) (int, string) {
+	switch {
+	case errors.Is(err, ErrClock):
+		return http.StatusServiceUnavailable, "agent clock or signed deadline rejects the request"
+	case errors.Is(err, ErrTransitionUnavailable):
+		return http.StatusServiceUnavailable, "switch transition rejected"
+	case errors.Is(err, ErrCapacity):
+		return http.StatusInsufficientStorage, "agent journal has no remaining capacity"
+	}
+	return http.StatusConflict, "switch transition rejected"
+}
+
+// reportRejection limits replays to one line each second, because any client can send them.
+func (t *Transitions) reportRejection(operation string, err error, replayed bool) {
+	if t.report == nil {
+		return
+	}
+	if now := time.Now().Unix(); replayed && t.lastReplayReport.Swap(now) == now {
+		return
+	}
+	t.report(fmt.Errorf("reject %s request: %w", operation, err))
+}
+
+func reserve(w http.ResponseWriter, slots chan struct{}) bool {
+	select {
+	case slots <- struct{}{}:
+		return true
+	default:
+		http.Error(w, "agent request capacity is unavailable", http.StatusServiceUnavailable)
+		return false
+	}
+}
+
+// replayed reports a request that is not a new authenticated owner request.
+// The public manifest contains the accepted request, so its signature alone does not identify the owner.
+func (t *Transitions) replayed(request switchwire.Envelope, frame switchwire.Frame) bool {
+	if _, err := switchwire.VerifyOwnerRequest(request, t.enrollment); err != nil {
+		return true
+	}
+	phase, accepted := t.journal.accepted()
+	if phase != switchwire.PhaseArmed {
+		return false
+	}
+	envelope, err := switchwire.ReadEnvelope(bytes.NewReader(accepted))
+	if err != nil {
+		return true
+	}
+	current, err := switchwire.DecodeFrame(envelope.Body)
+	return err != nil || frame.State.Sequence <= current.State.Sequence
 }
 
 func parseTransitionPath(path string) (string, string, bool) {
@@ -326,11 +415,11 @@ func parseTransitionPath(path string) (string, string, bool) {
 	return parts[3], parts[4], true
 }
 
-func readTransitionRequest(w http.ResponseWriter, r *http.Request) (transitionRequest, error) {
+func readTransitionRequest(w http.ResponseWriter, r *http.Request, limit int64) (transitionRequest, error) {
 	if r.Body == nil {
 		return transitionRequest{}, errors.New("request body is missing")
 	}
-	bounded := http.MaxBytesReader(w, r.Body, maxTransitionBody)
+	bounded := http.MaxBytesReader(w, r.Body, limit)
 	data, readErr := io.ReadAll(bounded)
 	closeErr := r.Body.Close()
 	if readErr != nil {
@@ -414,20 +503,41 @@ func (t *Transitions) checkClockForBoundary(frame switchwire.Frame, current Stat
 
 func (t *Transitions) assessClock(current State) (Reading, error) {
 	if current.PossibleDisclosure || current.UnsafeClock {
-		return Reading{}, ErrClock
+		return Reading{}, fmt.Errorf("%w: a disclosure or unsafe-clock latch is set", ErrClock)
 	}
 	if t.clock == nil {
 		return Reading{}, ErrClock
 	}
-	reading, err := t.clock()
+	reading, err := t.readClock()
 	if err != nil {
 		current.UnsafeClock = true
 		if _, commitErr := t.commit(current); commitErr != nil {
-			return Reading{}, errors.Join(fmt.Errorf("assess agent clock: %w", ErrClock), fmt.Errorf("persist unsafe clock latch: %w", commitErr))
+			return Reading{}, errors.Join(fmt.Errorf("assess agent clock: %w: %w", ErrClock, err), fmt.Errorf("persist unsafe clock latch: %w", commitErr))
 		}
-		return Reading{}, fmt.Errorf("assess agent clock: %w", ErrClock)
+		return Reading{}, fmt.Errorf("assess agent clock: %w: %w", ErrClock, err)
 	}
 	return reading, nil
+}
+
+// readClock retains the result, so readiness and exact retries need no new sample.
+func (t *Transitions) readClock() (Reading, error) {
+	reading, err := t.clock()
+	t.clockReady.Store(err == nil)
+	t.lastReading, t.lastSample = reading, time.Time{}
+	if err == nil {
+		t.lastSample = time.Now()
+	}
+	return reading, err
+}
+
+// retainedClock reuses the last sample for an exact retry that already has a receipt.
+// Any client can send that retry, and excess clock samples can cause a permanent unsafe clock.
+// The sample gap of the clock profile bounds the age, and the retry changes no deadline.
+func (t *Transitions) retainedClock(current State) (Reading, error) {
+	if current.PossibleDisclosure || current.UnsafeClock || time.Since(t.lastSample) >= time.Duration(CandidateSampleGapSeconds)*time.Second {
+		return t.assessClock(current)
+	}
+	return t.lastReading, nil
 }
 
 func (t *Transitions) validateClockBoundary(frame switchwire.Frame, reading Reading) error {
@@ -437,7 +547,7 @@ func (t *Transitions) validateClockBoundary(frame switchwire.Frame, reading Read
 		return ErrClock
 	}
 	if reading.LowerUTC() >= deadline+int64(grace) { // #nosec G115 -- The prior check bounds grace to MaxInt64 minus deadline.
-		return ErrClock
+		return fmt.Errorf("%w: the release boundary is due", ErrClock)
 	}
 	interval := t.enrollment.IntervalSeconds()
 	if interval > uint64(math.MaxInt64) || deadline < int64(interval) {
@@ -451,7 +561,7 @@ func (t *Transitions) validateClockBoundary(frame switchwire.Frame, reading Read
 		upper += 2 * CandidateEpsilonSeconds
 	}
 	if issued > upper {
-		return ErrClock
+		return fmt.Errorf("%w: the owner issue time is ahead of agent time", ErrClock)
 	}
 	return nil
 }

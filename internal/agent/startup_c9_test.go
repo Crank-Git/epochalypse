@@ -8,7 +8,7 @@ import (
 )
 
 func TestServiceRejectsAuthorityPhaseWithoutMatchingMaterial(t *testing.T) {
-	for _, scenario := range []string{"empty phase with material", "stopped phase", "armed phase with prepare request"} {
+	for scenario, phase := range map[string]byte{"empty phase with material": 0, "stopped phase": switchwire.PhaseStopped, "armed phase with prepare request": switchwire.PhaseArmed} {
 		t.Run(scenario, func(t *testing.T) {
 			fixture := newTransitionFixture(t)
 			transitions, err := NewTransitions(fixture.config(0))
@@ -22,14 +22,7 @@ func TestServiceRejectsAuthorityPhaseWithoutMatchingMaterial(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			switch scenario {
-			case "empty phase with material":
-				state.Phase = 0
-			case "stopped phase":
-				state.Phase = switchwire.PhaseStopped
-			case "armed phase with prepare request":
-				state.Phase = switchwire.PhaseArmed
-			}
+			state.Phase = phase
 			state, err = transitions.commit(state)
 			if err != nil {
 				t.Fatal(err)

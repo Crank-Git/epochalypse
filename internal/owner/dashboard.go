@@ -67,6 +67,7 @@ func (s *Store) dashboardJSON(w http.ResponseWriter, r *http.Request) {
 	}
 	summary, err := s.Dashboard(limit)
 	if err != nil {
+		LogFault(w, err)
 		webError(w, 503, "unavailable", "The dashboard is unavailable. Try again.")
 		return
 	}
@@ -84,6 +85,7 @@ type dashboardSection struct {
 func (s *Store) dashboardHTML(w http.ResponseWriter, r *http.Request) {
 	summary, err := s.Dashboard(100)
 	if err != nil {
+		LogFault(w, err)
 		dashboardUnavailable(w)
 		return
 	}

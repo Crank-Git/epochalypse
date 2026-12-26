@@ -174,7 +174,8 @@ func parseRecipients(values [shareCount]string) ([shareCount]*age.X25519Recipien
 	for i, value := range values {
 		recipient, err := age.ParseX25519Recipient(value)
 		if err != nil {
-			return recipients, fmt.Errorf("parse recipient %d: %w", i, err)
+			// The age error quotes its input, which can be a secret key in the wrong field.
+			return recipients, fmt.Errorf("recipient %d is not an age X25519 recipient", i)
 		}
 		canonical := recipient.String()
 		if canonical != value {

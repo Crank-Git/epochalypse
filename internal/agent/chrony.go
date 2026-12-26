@@ -12,7 +12,14 @@ import (
 	"time"
 )
 
-const chronyOutputLimit = 64 << 10
+const (
+	chronyOutputLimit = 64 << 10
+	// A sample can miss three polls. The error bound of chrony grows with the sample age.
+	chronySamplePolls = 4
+	// This poll value is the default maximum of chrony, which is 1024 seconds.
+	chronyMaximumPoll = 10
+	minimumSampleAge  = 60 * time.Second
+)
 
 // ChronyRunner executes one bounded chronyc command.
 type ChronyRunner func(context.Context, string, ...string) ([]byte, error)
@@ -95,7 +102,7 @@ func (c *ChronyClock) Read() (Reading, error) {
 		return Reading{}, errors.Join(errChronyEvidence, err)
 	}
 	if !c.validWindow(started, initialAssessment, initialCapture, assessment, capture) {
-		return Reading{}, errChronyEvidence
+		return Reading{}, fmt.Errorf("%w: the acquisition is slow or changes its evidence", errChronyEvidence)
 	}
 	return evaluateChrony(string(tracking), string(sources), assessment, capture, c.config.SourceIdentities)
 }
@@ -144,10 +151,14 @@ func evaluateChrony(tracking, sources string, assessment Assessment, capture Cap
 	metrics, err := parseChronyTracking(string(tracking))
 	if err != nil || metrics.leap != "Normal" || metrics.skewPPM > 100 ||
 		assessment.BaseUncertainty < 0 || metrics.errorBound > 500*time.Millisecond-assessment.BaseUncertainty {
-		return Reading{}, errors.Join(errChronyEvidence, err)
+		return Reading{}, errors.Join(fmt.Errorf("%w: the tracking state exceeds a clock limit", errChronyEvidence), err)
 	}
-	if !selectedSources(sources, expected, metrics.referenceID) || !freshReference(metrics.referenceTime, capture.UTCSeconds) {
-		return Reading{}, errChronyEvidence
+	maximumAge, selected := selectedSources(sources, expected, metrics.referenceID)
+	if !selected {
+		return Reading{}, fmt.Errorf("%w: a pinned source is stale, unreachable, or not selectable", errChronyEvidence)
+	}
+	if !freshReference(metrics.referenceTime, capture.UTCSeconds, maximumAge) {
+		return Reading{}, fmt.Errorf("%w: the reference time is stale", errChronyEvidence)
 	}
 	reading, err := AssessClock(assessment, capture)
 	if err != nil {
@@ -261,59 +272,66 @@ func parseChronyMetrics(fields map[string]string) (chronyMetrics, error) {
 }
 
 func chronyValue(value, suffix string) (float64, error) {
-	value = strings.TrimPrefix(strings.TrimSpace(value), "+")
-	parts := strings.Fields(value)
-	if suffix == " seconds" {
-		if len(parts) == 2 && parts[1] == "seconds" {
-			value = parts[0]
-		} else if len(parts) == 6 && parts[1] == "seconds" && (parts[2] == "fast" || parts[2] == "slow") &&
-			parts[3] == "of" && parts[4] == "NTP" && parts[5] == "time" {
-			value = parts[0]
-		} else {
-			return 0, errChronyEvidence
-		}
-	} else if suffix == " ppm" && len(parts) == 2 && parts[1] == "ppm" {
-		value = parts[0]
-	} else {
+	parts := strings.Fields(strings.TrimPrefix(strings.TrimSpace(value), "+"))
+	if len(parts) == 0 {
 		return 0, errChronyEvidence
 	}
-	number, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+	switch strings.Join(parts[1:], " ") {
+	case strings.TrimSpace(suffix):
+	case "seconds fast of NTP time", "seconds slow of NTP time":
+		if suffix != " seconds" {
+			return 0, errChronyEvidence
+		}
+	default:
+		return 0, errChronyEvidence
+	}
+	number, err := strconv.ParseFloat(parts[0], 64)
 	if err != nil || !validClockNumber(number) {
 		return 0, errChronyEvidence
 	}
 	return number, nil
 }
 
-func selectedSources(output string, expected []string, referenceID string) bool {
-	selected := make(map[string]byte, len(expected))
-	referenceSelected := false
+// selectedSources checks each pinned source and returns the permitted age of the reference.
+func selectedSources(output string, expected []string, referenceID string) (time.Duration, bool) {
+	selected := make(map[string]bool, len(expected))
+	var maximumAge time.Duration
 	for _, line := range strings.Split(output, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) < 6 || len(fields[0]) != 2 || (fields[0][1] != '*' && fields[0][1] != '+') {
+		if len(fields) < 6 || len(fields[0]) != 2 || !usableSource(fields, expected) {
 			continue
 		}
 		if !validSelectedSource(fields, expected, selected) {
-			return false
+			return 0, false
 		}
-		selected[fields[1]] = fields[0][1]
+		selected[fields[1]] = true
 		if fields[1] == referenceID && fields[0][1] == '*' {
-			referenceSelected = true
+			maximumAge, _ = maximumSampleAge(fields[3])
 		}
 	}
-	if !referenceSelected {
-		return false
-	}
-	for _, source := range expected {
-		if selected[source] != '*' && selected[source] != '+' {
-			return false
-		}
-	}
-	return true
+	return maximumAge, maximumAge != 0 && len(selected) == len(expected)
 }
 
-func validSelectedSource(fields []string, expected []string, selected map[string]byte) bool {
-	return slices.Contains(expected, fields[1]) && selected[fields[1]] == 0 &&
-		strings.ContainsRune("^=#", rune(fields[0][0])) && validReachability(fields[4]) && freshSourceSample(fields[5])
+// usableSource accepts the ordinary state of a selectable source that chrony does not combine.
+// An unpinned source in that state supplies no time, so it needs no check.
+func usableSource(fields, expected []string) bool {
+	state := fields[0][1]
+	return state == '*' || state == '+' || state == '-' && slices.Contains(expected, fields[1])
+}
+
+func validSelectedSource(fields []string, expected []string, selected map[string]bool) bool {
+	maximumAge, valid := maximumSampleAge(fields[3])
+	return valid && slices.Contains(expected, fields[1]) && !selected[fields[1]] &&
+		strings.ContainsRune("^=#", rune(fields[0][0])) && validReachability(fields[4]) && freshSourceSample(fields[5], maximumAge)
+}
+
+// maximumSampleAge derives the age limit from the base-2 logarithm of the poll interval.
+func maximumSampleAge(value string) (time.Duration, bool) {
+	poll, err := strconv.ParseInt(value, 10, 8)
+	if err != nil || poll > chronyMaximumPoll {
+		return 0, false
+	}
+	return max(minimumSampleAge, chronySamplePolls*time.Second<<max(poll, 0)), true
 }
 
 func validReachability(value string) bool {
@@ -321,7 +339,7 @@ func validReachability(value string) bool {
 	return err == nil && reach > 0
 }
 
-func freshSourceSample(value string) bool {
+func freshSourceSample(value string, maximumAge time.Duration) bool {
 	if value == "" {
 		return false
 	}
@@ -342,7 +360,7 @@ func freshSourceSample(value string) bool {
 		}
 	}
 	number, err := strconv.ParseUint(strings.TrimRight(value, "smhdy"), 10, 32)
-	return err == nil && number <= uint64((60*time.Second)/multiplier)
+	return err == nil && number <= uint64(maximumAge/multiplier) // #nosec G115 -- Both durations are positive.
 }
 
 func sameSources(actual, expected []string) bool {
@@ -361,9 +379,9 @@ func sameSources(actual, expected []string) bool {
 	return true
 }
 
-func freshReference(reference time.Time, utcSeconds int64) bool {
+func freshReference(reference time.Time, utcSeconds int64, maximumAge time.Duration) bool {
 	age := time.Unix(utcSeconds, 0).Sub(reference)
-	return age >= -2*time.Second && age <= 60*time.Second
+	return age >= -2*time.Second && age <= maximumAge
 }
 
 type boundedOutput struct{ data []byte }

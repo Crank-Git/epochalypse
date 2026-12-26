@@ -100,11 +100,12 @@ Switch, agent, share reference, encrypted object, receipt, durable client journa
 ## Interfaces
 
 `POST /api/v1/switches` creates a draft and returns 201.
+`DELETE /api/v1/switches/{id}` removes an unarmed draft after confirmation and returns 204.
 `POST /api/v1/switches/{id}/arm` returns 200 only after the reviewed arm protocol succeeds.
 Agent `POST /agent/v1/switches/{id}/checkins` accepts a signed message and returns a signed receipt.
 Agent `GET /agent/v1/public/switches/{id}` returns the manifest and permitted release material.
 `GET /api/v1/switches/{id}` returns confirmed state, B0, Bmax, allowance assumptions, unresolved issued requests, and per-agent evidence.
-CLI: `epochalypse switch create`, `arm`, `checkin`, `status`, `export`, and `recover`.
+CLI: `epochalypse switch create`, `arm`, `checkin`, `status`, `delete`, `export`, and `recover`.
 The protocol review defines exact body fields and boundary semantics before these routes ship.
 
 The API uses the shared error format in the project spec. Mutations require owner authorization unless this file states otherwise.

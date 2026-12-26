@@ -55,6 +55,17 @@ func decodeRecord(id string, data []byte) (Record, error) {
 	return record, nil
 }
 
+// decodeManifest stops before the object field, which always follows the manifest fields.
+// JSON escapes each quotation mark inside a value, so a title cannot contain the separator.
+func decodeManifest(id string, data []byte) (Manifest, error) {
+	fields, _, found := bytes.Cut(data, []byte(`,"object":"`))
+	var manifest Manifest
+	if !found || json.Unmarshal(append(bytes.Clone(fields), '}'), &manifest) != nil || manifest.ID != id || validateManifest(manifest) != nil {
+		return Manifest{}, ErrIntegrity
+	}
+	return manifest, nil
+}
+
 func validateRecordTimelock(record Record) error {
 	if record.Mode != Tlock {
 		if record.Timelock != nil {

@@ -6,7 +6,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/Crank-Git/epochalypse/internal/installation"
@@ -111,6 +113,29 @@ func (s *Store) Get(id string) (Record, error) {
 		return err
 	})
 	return r, err
+}
+
+// Lookup returns the event that holds an exact DNS name, and reports whether that event exists.
+// The name includes the zone, so a retained record from a previous zone does not match.
+func (s *Store) Lookup(name string) (Record, bool, error) {
+	label, _, _ := strings.Cut(name, ".")
+	id, prefixed := strings.CutPrefix(label, "c")
+	var r Record
+	err := s.db.View(func(tx *bolt.Tx) error {
+		if !prefixed || !validID(id) {
+			return nil
+		}
+		var err error
+		r, err = recordAt(tx, id)
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		return err
+	})
+	if err != nil || r.Name != name {
+		return Record{}, false, err
+	}
+	return r, true, nil
 }
 
 // List returns a bounded snapshot charged to the installation allowance.

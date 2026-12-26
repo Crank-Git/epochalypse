@@ -21,30 +21,44 @@ type Result struct {
 	Zone        string `json:"zone"`
 }
 
+// recordLines skips the comment lines that BIND writes into each public key file.
+func recordLines(text string) []string {
+	var records []string
+	for line := range strings.Lines(text) {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, ";") {
+			records = append(records, line)
+		}
+	}
+	return records
+}
+
 // ParseAnchor accepts one public algorithm 13 DNSKEY or SHA-256 DS record.
 func ParseAnchor(text, zone string) (dns.RR, error) {
 	if len(text) > 4096 {
 		return nil, errors.New("public anchor exceeds 4096 bytes")
 	}
-	text = strings.TrimSpace(text)
-	if strings.ContainsAny(text, "\n\r$;()") {
+	records := recordLines(text)
+	if len(records) != 1 || strings.ContainsAny(records[0], "\r$;()") {
 		return nil, errors.New("require one public anchor record on one line")
 	}
-	rr, err := dns.New(text)
+	rr, err := dns.New(records[0])
 	if err != nil || rr == nil || rr.Header().Name != zone || rr.Header().Class != dns.ClassINET {
 		return nil, errors.New("invalid zone-matched public anchor")
 	}
+	if !supportedAnchor(rr) {
+		return nil, errors.New("require an algorithm 13 DNSKEY or SHA-256 DS public anchor")
+	}
+	return rr, nil
+}
+
+func supportedAnchor(rr dns.RR) bool {
 	switch key := rr.(type) {
 	case *dns.DNSKEY:
-		if key.Algorithm == dns.ECDSAP256SHA256 && key.Protocol == 3 && key.Flags&dns.FlagZONE != 0 {
-			return rr, nil
-		}
+		return key.Algorithm == dns.ECDSAP256SHA256 && key.Protocol == 3 && key.Flags&dns.FlagZONE != 0
 	case *dns.DS:
-		if key.Algorithm == dns.ECDSAP256SHA256 && key.DigestType == dns.SHA256 && len(key.Digest) == 64 {
-			return rr, nil
-		}
+		return key.Algorithm == dns.ECDSAP256SHA256 && key.DigestType == dns.SHA256 && len(key.Digest) == 64
 	}
-	return nil, errors.New("require an algorithm 13 DNSKEY or SHA-256 DS public anchor")
+	return false
 }
 
 // Verify checks the explicit anchor without private keys or local state access.

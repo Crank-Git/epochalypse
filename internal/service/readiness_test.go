@@ -11,7 +11,7 @@ import (
 func TestMainProductionReadinessRequiresValidConfigurationAndOpenStores(t *testing.T) {
 	for _, name := range []string{"production", "lab", "unspecified environment", "local lab", "invalid configuration", "uninitialized owner", "closed owner", "closed content"} {
 		t.Run(name, func(t *testing.T) {
-			config := Config{Mode: "server", StateDir: t.TempDir(), HTTPAddr: "127.0.0.1:8080", Environment: "production"}
+			config := Config{Mode: "server", StateDir: t.TempDir(), HTTPAddr: "127.0.0.1:8080", Environment: "production", PublicURL: "https://main.example", TLSCert: "tls.crt", TLSKey: "tls.key"}
 			state, err := openMainState(config)
 			if err != nil {
 				t.Fatal(err)

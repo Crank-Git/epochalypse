@@ -26,7 +26,7 @@ func (api *capsuleAPI) publicControls(mux *http.ServeMux, lab bool) {
 		{"/api/v1/public/capsules/{id}/download", api.download},
 		{"/api/v1/public/capsules/{id}/bundle", api.bundle},
 	} {
-		mux.Handle(route.path, owner.SecureHandler(lab, api.route("GET", route.serve)))
+		mux.Handle(route.path, owner.SecureHandler(lab, api.publicRoute(route.serve)))
 	}
 	mux.Handle("GET /c/style.css", owner.SecureHandler(lab, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
@@ -41,12 +41,13 @@ type publicCapsuleView struct {
 }
 
 func (api *capsuleAPI) publicPage(w http.ResponseWriter, r *http.Request) {
-	record, err := api.store.Published(r.PathValue("id"))
-	if err != nil {
+	now := api.now()
+	record, plaintext, err := api.store.OpenPublished(r.Context(), r.PathValue("id"), api.beacon, now)
+	defer clear(plaintext)
+	if record.ID == "" {
 		capsuleDomainError(w, err)
 		return
 	}
-	now := api.now()
 	view := publicCapsuleView{
 		Manifest: record.Manifest, Requested: record.RequestedReleaseAt.Format(time.RFC3339),
 		Effective: record.EffectiveReleaseAt.Format(time.RFC3339), Checked: now.UTC().Format(time.RFC3339),
@@ -55,8 +56,6 @@ func (api *capsuleAPI) publicPage(w http.ResponseWriter, r *http.Request) {
 	if !now.Before(*record.EffectiveReleaseAt) {
 		view.Release = "Release condition is due. Retrieval can still fail."
 	}
-	plaintext, err := api.openPublic(r, now)
-	defer clear(plaintext)
 	view.Availability = capsuleAvailability(err)
 	if r.Context().Err() != nil {
 		capsuleRequestError(w, r.Context().Err())
@@ -104,21 +103,8 @@ func capsulePreview(plaintext []byte) string {
 	return string(preview)
 }
 
-func (api *capsuleAPI) openPublic(r *http.Request, now time.Time) ([]byte, error) {
-	bundle, err := api.store.Bundle(r.PathValue("id"), now)
-	if err != nil {
-		return nil, err
-	}
-	return bundle.Open(r.Context(), api.beacon, now)
-}
-
 func (api *capsuleAPI) download(w http.ResponseWriter, r *http.Request) {
-	record, err := api.store.Published(r.PathValue("id"))
-	if err != nil {
-		capsuleDomainError(w, err)
-		return
-	}
-	plaintext, err := api.openPublic(r, api.now())
+	record, plaintext, err := api.store.OpenPublished(r.Context(), r.PathValue("id"), api.beacon, api.now())
 	defer clear(plaintext)
 	if err != nil {
 		capsulePublicError(w, r, err)

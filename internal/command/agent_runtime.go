@@ -10,22 +10,24 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"time"
 
+	"filippo.io/age"
 	"github.com/Crank-Git/epochalypse/internal/agent"
 )
 
-// agentRuntimeSettings contains local operator pins and private agent keys.
+// agentRuntimeSettings contains local operator pins and references to private key files.
 type agentRuntimeSettings struct {
 	Authority            agent.Config        `json:"authority"`
 	AgentID              string              `json:"agent_id"`
 	OwnerKey             ed25519.PublicKey   `json:"owner_key"`
 	Certificate          []byte              `json:"certificate"`
 	CertificateSignature []byte              `json:"certificate_signature"`
-	SigningKey           ed25519.PrivateKey  `json:"signing_key"`
-	AgeIdentity          string              `json:"age_identity"`
+	SigningKeyFile       string              `json:"signing_key_file"`
+	AgeIdentityFile      string              `json:"age_identity_file"`
 	ClockProfile         *agent.ClockProfile `json:"clock_profile,omitempty"`
 	labClock             bool
 }
@@ -55,7 +57,7 @@ func runAgentRuntime(ctx context.Context, args []string, stdout, stderr io.Write
 		if args[1] == "initialize" {
 			err = agent.Initialize(settings.Authority)
 		} else {
-			err = serveAgentRuntime(ctx, settings, *address, *cert, *key)
+			err = serveAgentRuntime(ctx, settings, *address, *cert, *key, stderr)
 		}
 	}
 	if err != nil {
@@ -80,7 +82,7 @@ func readAgentRuntimeSettings(path string) (agentRuntimeSettings, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&settings); err != nil {
-		return agentRuntimeSettings{}, errors.New("agent runtime configuration is invalid")
+		return agentRuntimeSettings{}, fmt.Errorf("agent runtime configuration is invalid: %w", err)
 	}
 	if decoder.Decode(new(any)) != io.EOF {
 		return agentRuntimeSettings{}, errors.New("agent runtime configuration has trailing data")
@@ -88,18 +90,47 @@ func readAgentRuntimeSettings(path string) (agentRuntimeSettings, error) {
 	return settings, nil
 }
 
-func serveAgentRuntime(ctx context.Context, settings agentRuntimeSettings, address, certPath, keyPath string) error {
+// readAgentKeys loads the enrolled private keys from owner-only files.
+func readAgentKeys(settings agentRuntimeSettings) (ed25519.PrivateKey, string, error) {
+	signingKey, err := readOwnerPrivateKey(settings.SigningKeyFile)
+	if err != nil {
+		return nil, "", fmt.Errorf("load agent signing key: %w", err)
+	}
+	data, err := readOwnerOnlyFile(settings.AgeIdentityFile, 4096)
+	if err != nil {
+		return nil, "", fmt.Errorf("load agent age identity: %w", err)
+	}
+	defer clear(data)
+	identities, err := age.ParseIdentities(bytes.NewReader(data))
+	if err != nil || len(identities) != 1 {
+		// The parser error can quote the private file.
+		return nil, "", errors.New("the agent age identity file requires exactly one X25519 identity")
+	}
+	identity, ok := identities[0].(*age.X25519Identity)
+	if !ok {
+		return nil, "", errors.New("the agent age identity file requires exactly one X25519 identity")
+	}
+	return signingKey, identity.String(), nil
+}
+
+func serveAgentRuntime(ctx context.Context, settings agentRuntimeSettings, address, certPath, keyPath string, stderr io.Writer) error {
 	certificate, err := readAgentTLSIdentity(certPath, keyPath)
 	if err != nil {
-		return errors.New("load agent HTTPS identity")
+		return fmt.Errorf("load agent HTTPS identity: %w", err)
 	}
+	signingKey, ageIdentity, err := readAgentKeys(settings)
+	if err != nil {
+		return err
+	}
+	agentLog := log.New(stderr, "", log.LstdFlags|log.LUTC)
 	serviceConfig := agent.ServiceConfig{
 		Authority: settings.Authority, LabOnlySyntheticClock: settings.labClock,
 		Transition: agent.TransitionConfig{
 			OwnerKey: settings.OwnerKey, EnrollmentBody: settings.Certificate,
 			EnrollmentSignature: settings.CertificateSignature, AgentID: settings.AgentID,
-			SigningKey: settings.SigningKey, AgeIdentity: settings.AgeIdentity,
+			SigningKey: signingKey, AgeIdentity: ageIdentity,
 			ReadClock: agent.NewLabClock(time.Now),
+			Report:    func(err error) { agentLog.Print(err) },
 		},
 	}
 	if settings.ClockProfile != nil {

@@ -18,11 +18,11 @@ import (
 )
 
 type capsuleAPI struct {
-	store   *capsule.Store
-	now     func() time.Time
-	slots   chan struct{}
-	timeout time.Duration
-	beacon  capsule.BeaconSource
+	store              *capsule.Store
+	now                func() time.Time
+	slots, publicSlots chan struct{}
+	timeout            time.Duration
+	beacon             capsule.BeaconSource
 }
 
 func (api *capsuleAPI) routes(mux *http.ServeMux, owners *owner.Store, lab bool) {
@@ -39,10 +39,19 @@ func (api *capsuleAPI) routes(mux *http.ServeMux, owners *owner.Store, lab bool)
 	} {
 		mux.Handle(route.path, owner.SecureHandler(lab, owners.RequireScope("capsule:write", api.route(route.method, route.serve))))
 	}
-	mux.Handle("/api/v1/public/capsules/{id}/key", owner.SecureHandler(lab, api.route("GET", api.key)))
+	mux.Handle("/api/v1/public/capsules/{id}/key", owner.SecureHandler(lab, api.publicRoute(api.key)))
 }
 
 func (api *capsuleAPI) route(method string, next http.HandlerFunc) http.Handler {
+	return api.limitedRoute(method, next, func() chan struct{} { return api.slots })
+}
+
+// publicRoute uses separate slots, so anonymous requests cannot exhaust the capacity of the owner.
+func (api *capsuleAPI) publicRoute(next http.HandlerFunc) http.Handler {
+	return api.limitedRoute("GET", next, func() chan struct{} { return api.publicSlots })
+}
+
+func (api *capsuleAPI) limitedRoute(method string, next http.HandlerFunc, slots func() chan struct{}) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !slices.Contains(strings.Split(method, ", "), r.Method) {
 			w.Header().Set("Allow", method)
@@ -53,12 +62,12 @@ func (api *capsuleAPI) route(method string, next http.HandlerFunc) http.Handler 
 			capsuleRequestError(w, capsule.ErrInput)
 			return
 		}
-		api.work(w, r, next)
+		api.work(w, r, next, slots())
 	})
 }
 
-func (api *capsuleAPI) work(w http.ResponseWriter, r *http.Request, next http.HandlerFunc) {
-	if api.store == nil || api.slots == nil || api.timeout <= 0 {
+func (api *capsuleAPI) work(w http.ResponseWriter, r *http.Request, next http.HandlerFunc, slots chan struct{}) {
+	if api.store == nil || slots == nil || api.timeout <= 0 {
 		capsuleDomainError(w, capsule.ErrUnavailable)
 		return
 	}
@@ -67,8 +76,8 @@ func (api *capsuleAPI) work(w http.ResponseWriter, r *http.Request, next http.Ha
 		return
 	}
 	select {
-	case api.slots <- struct{}{}:
-		defer func() { <-api.slots }()
+	case slots <- struct{}{}:
+		defer func() { <-slots }()
 	default:
 		w.Header().Set("Retry-After", "1")
 		capsuleError(w, 429, "too_many_requests", "Capsule work is busy. Try again.")
@@ -216,8 +225,10 @@ func capsuleDomainError(w http.ResponseWriter, err error) {
 	case errors.Is(err, installation.ErrQuota):
 		capsuleError(w, 409, "quota_exceeded", "The retained state quota is full.")
 	case errors.Is(err, capsule.ErrIntegrity):
+		owner.LogFault(w, err)
 		capsuleError(w, 503, "integrity_error", "Capsule integrity verification fails.")
 	default:
+		owner.LogFault(w, err)
 		capsuleError(w, 503, "unavailable", "Capsule content or its key is unavailable.")
 	}
 }

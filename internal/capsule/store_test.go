@@ -18,10 +18,7 @@ import (
 var capsuleNow = time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
 
 func TestSnapshotValidationRejectsInvalidDependencies(t *testing.T) {
-	if err := ValidateSnapshot(nil, -1); err == nil {
-		t.Fatal("snapshot accepts an invalid plaintext limit")
-	}
-	if err := ValidateSnapshot(nil, DefaultPlaintextLimit); err == nil {
+	if err := ValidateSnapshot(nil); err == nil {
 		t.Fatal("snapshot accepts a missing transaction")
 	}
 }
@@ -46,7 +43,7 @@ func TestSnapshotValidationRejectsUnpairedPrivateState(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.db.View(func(tx *bolt.Tx) error { return ValidateSnapshot(tx, DefaultPlaintextLimit) }); !errors.Is(err, ErrIntegrity) {
+			if err := s.db.View(func(tx *bolt.Tx) error { return ValidateSnapshot(tx) }); !errors.Is(err, ErrIntegrity) {
 				t.Fatalf("snapshot accepts unpaired private state: %v", err)
 			}
 		})
@@ -90,7 +87,7 @@ func TestSnapshotValidationChecksCapsulePrivateState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.db.View(func(tx *bolt.Tx) error { return ValidateSnapshot(tx, 32) }); err != nil {
+	if err := s.db.View(func(tx *bolt.Tx) error { return ValidateSnapshot(tx) }); err != nil {
 		t.Fatalf("valid capsule snapshot: %v", err)
 	}
 	if err := s.db.Update(func(tx *bolt.Tx) error {
@@ -98,7 +95,7 @@ func TestSnapshotValidationChecksCapsulePrivateState(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.db.View(func(tx *bolt.Tx) error { return ValidateSnapshot(tx, 32) }); err == nil {
+	if err := s.db.View(func(tx *bolt.Tx) error { return ValidateSnapshot(tx) }); err == nil {
 		t.Fatal("snapshot accepts a capsule without its private state")
 	}
 }
@@ -512,5 +509,39 @@ func TestVersionOneRecordFixturePreservesReleaseMetadata(t *testing.T) {
 	plaintext, err := OpenObject(record.ID, record.Version, record.Object, key, 32)
 	if err != nil || string(plaintext) != "synthetic capsule fixture" {
 		t.Fatalf("the record fixture cannot authenticate content: %v", err)
+	}
+}
+
+func TestListReturnsEachManifestWithoutContent(t *testing.T) {
+	s := capsuleStore(t, 32)
+	if list, err := s.List(); err != nil || len(list) != 0 {
+		t.Fatalf("empty list: %v %v", list, err)
+	}
+	want := map[string]Manifest{}
+	for _, title := range []string{"first", `,"object":"forged`} {
+		input := capsuleInput(ServerHeld)
+		input.Title = title
+		record, err := s.Create(input, strings.NewReader("private text"), capsuleNow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want[record.ID] = record.Manifest
+	}
+	list, err := s.List()
+	if err != nil || len(list) != len(want) {
+		t.Fatalf("list: %v %v", list, err)
+	}
+	for _, manifest := range list {
+		if !reflect.DeepEqual(manifest, want[manifest.ID]) {
+			t.Fatalf("manifest differs: %+v", manifest)
+		}
+	}
+	if err := s.db.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte(installation.CapsulesBucket)).Put([]byte("invalid"), []byte("{}"))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.List(); !errors.Is(err, ErrIntegrity) {
+		t.Fatalf("list accepts an invalid record: %v", err)
 	}
 }

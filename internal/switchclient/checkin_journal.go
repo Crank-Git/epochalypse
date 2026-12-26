@@ -82,7 +82,7 @@ func readRenewal(path string, p Plan, e switchwire.AdmittedEnrollment) (Renewal,
 			return result, f, decodeErr
 		}
 		if err != nil {
-			return result, switchwire.Frame{}, fmt.Errorf("read client intent: %w", err)
+			return result, switchwire.Frame{}, fmt.Errorf("read client intent %s: %w", requestPath(path, sequence), err)
 		}
 		frame, err := validateJournalRequest(request, e, prior, sequence)
 		if err != nil {
@@ -134,10 +134,10 @@ func readRenewalReceipts(path string, state switchwire.State, e switchwire.Admit
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("read client receipt %s: %w", receiptPath(path, state.Sequence, a.ID), err)
 		}
 		if !validRenewalReceipt(receipt, state, e, a.ID) {
-			return nil, errors.New("client journal contains invalid receipt evidence")
+			return nil, fmt.Errorf("client journal contains invalid receipt evidence in %s", receiptPath(path, state.Sequence, a.ID))
 		}
 		receipts[a.ID] = receipt
 	}

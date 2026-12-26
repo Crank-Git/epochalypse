@@ -151,6 +151,13 @@ func TestCheckinRecoversCommittedIntentWithoutReceipt(t *testing.T) {
 	}
 }
 
+func commitAuthority(t *testing.T, journal *Journal, state State) {
+	t.Helper()
+	if _, err := journal.Commit(state); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCheckinRejectsInvalidAuthorityAndTime(t *testing.T) {
 	for _, name := range []string{"signature", "sequence", "deadline", "future", "boundary", "released", "unsafe", "phase", "switch"} {
 		t.Run(name, func(t *testing.T) {
@@ -176,9 +183,7 @@ func TestCheckinRejectsInvalidAuthorityAndTime(t *testing.T) {
 				before.Generation++
 				before.PossibleDisclosure = name == "released"
 				before.UnsafeClock = name == "unsafe"
-				if _, err := f.journal.Commit(before); err != nil {
-					t.Fatal(err)
-				}
+				commitAuthority(t, f.journal, before)
 			}
 			request, err := switchwire.SignFrame(frame, f.ownerKey)
 			if err != nil {

@@ -17,9 +17,9 @@ import (
 )
 
 type countdownAPI struct {
-	store *countdown.Store
-	now   func() time.Time
-	slots chan struct{}
+	store              *countdown.Store
+	now                func() time.Time
+	slots, publicSlots chan struct{}
 }
 
 func (api *countdownAPI) routes(mux *http.ServeMux, owners *owner.Store, lab bool) {
@@ -31,6 +31,15 @@ func (api *countdownAPI) routes(mux *http.ServeMux, owners *owner.Store, lab boo
 }
 
 func (api *countdownAPI) serve(w http.ResponseWriter, r *http.Request) {
+	api.limited(w, r, api.slots)
+}
+
+// servePublic uses separate slots, so anonymous requests cannot exhaust the capacity of the owner.
+func (api *countdownAPI) servePublic(w http.ResponseWriter, r *http.Request) {
+	api.limited(w, r, api.publicSlots)
+}
+
+func (api *countdownAPI) limited(w http.ResponseWriter, r *http.Request, slots chan struct{}) {
 	method := "POST"
 	if r.PathValue("id") != "" {
 		method = "GET, DELETE"
@@ -44,13 +53,13 @@ func (api *countdownAPI) serve(w http.ResponseWriter, r *http.Request) {
 		countdownDomainError(w, countdown.ErrInput)
 		return
 	}
-	if api.store == nil || api.slots == nil {
+	if api.store == nil || slots == nil {
 		countdownDomainError(w, countdown.ErrUnavailable)
 		return
 	}
 	select {
-	case api.slots <- struct{}{}:
-		defer func() { <-api.slots }()
+	case slots <- struct{}{}:
+		defer func() { <-slots }()
 	default:
 		w.Header().Set("Retry-After", "1")
 		countdownError(w, 429, "too_many_requests", "Countdown work is busy. Try again.")
@@ -161,6 +170,7 @@ func countdownDomainError(w http.ResponseWriter, err error) {
 	case errors.Is(err, installation.ErrQuota):
 		countdownError(w, 409, "quota_exceeded", "The retained state quota is full.")
 	default:
+		owner.LogFault(w, err)
 		countdownError(w, 503, "unavailable", "The countdown service is unavailable.")
 	}
 }
