@@ -33,9 +33,17 @@ func TestOpenServicePersistsUnsafeClockForAcceptedMaterial(t *testing.T) {
 		t.Fatal(err)
 	}
 	config := ServiceConfig{Authority: fixture.authorityConfig, Transition: fixture.config(0), LabOnlySyntheticClock: true}
-	config.Transition.ReadClock = func() (Reading, error) { return Reading{}, ErrClock }
-	if _, err := OpenService(config); !errors.Is(err, ErrClock) {
-		t.Fatalf("startup error = %v", err)
+	config.Transition.ReadClock = func() (Reading, error) { return Reading{}, ErrClockFault }
+	service, err := OpenService(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = service.transitions.Prepare(request, fixture.material.Ciphertext, nil)
+	if !errors.Is(err, ErrClockFault) {
+		t.Fatalf("retry error = %v", err)
+	}
+	if err := service.Close(); err != nil {
+		t.Fatal(err)
 	}
 	journal, err := Open(fixture.authorityConfig)
 	if err != nil {
@@ -45,20 +53,6 @@ func TestOpenServicePersistsUnsafeClockForAcceptedMaterial(t *testing.T) {
 	state, err := journal.Snapshot()
 	if err != nil || !state.UnsafeClock {
 		t.Fatalf("unsafe clock latch = %t, error = %v", state.UnsafeClock, err)
-	}
-}
-
-func TestOpenServiceRequiresClockEvidenceBeforeReadiness(t *testing.T) {
-	fixture := newTransitionFixture(t)
-	if err := fixture.journal.Close(); err != nil {
-		t.Fatal(err)
-	}
-	config := ServiceConfig{
-		Authority: fixture.authorityConfig, Transition: fixture.config(0), LabOnlySyntheticClock: true,
-	}
-	config.Transition.ReadClock = func() (Reading, error) { return Reading{}, ErrClock }
-	if _, err := OpenService(config); !errors.Is(err, ErrClock) {
-		t.Fatalf("service startup error = %v, want ErrClock", err)
 	}
 }
 

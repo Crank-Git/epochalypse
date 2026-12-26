@@ -46,7 +46,7 @@ An agent checks its open authority, pinned volume marker, checkpoint slots, irre
 The publisher renews that assessment every five seconds. A readiness request takes no clock sample.
 An armed agent also reports `remaining_checkins`, a lower bound for the check-ins that its journal can still accept.
 The checks read state without a publication, renewal, receipt, or durable clock decision.
-An unsafe clock prevents readiness. A durable release remains available through public recovery without a fresh clock.
+A clock pause or an unsafe clock prevents readiness. A pause ends when the clock evidence is good again. A durable release remains available through public recovery without a fresh clock.
 Synthetic clock or storage modes report `synthetic: true` and `production_ready: false`.
 The legacy `agent --id` scaffold reports unavailable readiness.
 

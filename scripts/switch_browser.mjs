@@ -54,7 +54,7 @@ export async function checkSwitches(call, evaluate, waitFor, origin) {
   assert.equal(uncertain.status, 202, uncertain.body);
   assert.equal(JSON.parse(uncertain.body).state, 'uncertain');
   await call('Page.reload');
-  await waitFor("document.querySelector('#switch-list').textContent.includes('Uncertain outcome — the owner issues an arm request')");
+  await waitFor("document.querySelector('#switch-list')?.textContent.includes('Uncertain outcome — the owner issues an arm request')");
   assert.ok(await evaluate("document.querySelector('#switch-list').textContent.includes('Armed receipts: 2 of 3.')"));
   const invalidEvidence = structuredClone(evidence);
   invalidEvidence.armed[2].signature = 'AA==';
@@ -68,7 +68,7 @@ export async function checkSwitches(call, evaluate, waitFor, origin) {
   assert.equal(armed.status, 200, armed.body);
   assert.equal(JSON.parse(armed.body).state, 'armed');
   await call('Page.reload');
-  await waitFor("document.querySelector('#switch-list').textContent.includes('Armed — three matching durable receipts')");
+  await waitFor("document.querySelector('#switch-list')?.textContent.includes('Armed — three matching durable receipts')");
   // The deferred script must attach the import handler before the form submits.
   await waitFor("document.querySelector('#switch-fields')?.disabled === false");
   assert.ok(await evaluate("document.querySelector('#switch-list').textContent.includes('Armed receipts: 3 of 3.')"));

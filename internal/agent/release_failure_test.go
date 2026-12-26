@@ -104,8 +104,8 @@ func TestReleaseSerializesWithConcurrentCheckin(t *testing.T) {
 
 func TestReleaseWithholdsShareAfterUnsafeClock(t *testing.T) {
 	f, tr, _ := armedCheckinFixture(t)
-	tr.clock = func() (Reading, error) { return Reading{}, ErrClock }
-	if err := tr.Publish(); !errors.Is(err, ErrClock) {
+	tr.clock = func() (Reading, error) { return Reading{}, ErrClockFault }
+	if err := tr.Publish(); !errors.Is(err, ErrClockFault) {
 		t.Fatalf("unsafe clock release: %v", err)
 	}
 	state, err := f.journal.Snapshot()

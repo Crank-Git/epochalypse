@@ -286,6 +286,7 @@ The installed `go doc time.Time.Sub` also confirms bounded duration arithmetic.
 It never initializes a missing authority during startup.
 The runtime validates retained enrollment, requests, ciphertext, shares, and receipts before the clock assessment.
 A corrupt journal or unsafe-clock latch blocks startup.
+Missing clock evidence does not block startup. The agent stays unready until the evidence is good.
 A validated durable release can restart for public recovery without a fresh clock assessment.
 An intact committed transition can recreate its missing receipt through an exact retry.
 
@@ -327,11 +328,24 @@ The configured profile supplies explicit operator premises.
 Each read obtains a fresh assessment and brackets acquisition with Linux capture evidence.
 The adapter rejects an epoch change, stale evidence, excessive acquisition delay, or an unresolved leap state.
 It adds the tracking error bound to the independent reference uncertainty before the 500-millisecond check.
-It requires the pinned selected source, reachable source samples, and a fresh reference measurement.
+It requires the pinned selected source and a reachable, selectable state for each pinned source.
 It accepts a pinned source that chrony does not combine (state `-`). Only the selected source (state `*`) supplies the reference.
-The permitted age of a sample is four polling intervals, or 60 seconds when that is longer.
-The default chrony maximum poll of 10 therefore permits 4096 seconds. A longer polling interval fails the check.
+The age of a sample has no separate limit, because chrony can reject noisy samples from a healthy source.
 The reported root dispersion grows with the age of the measurement, and the 500-millisecond check includes it.
+
+[ADR 0015](adr/0015-clock-pause.md) defines two results of a failed clock check:
+
+- **Pause:** The evidence is missing, old, or outside a limit. The agent accepts no check-in and releases no share.
+  It checks again after five seconds and continues when the evidence is good. A pause changes no durable state.
+- **Fault:** The wall clock contradicts the previous good reading by more than two seconds.
+  The agent sets the permanent unsafe-clock latch and stops.
+
+After a suspend or a clock step, the agent also waits for a new chrony reference.
+The log contains one line for the start of a pause, each new cause, and the end of the pause.
+A pause can delay a release. The 34-second release allowance applies only when two agents have good evidence.
+
+Release v0.1.0 sets the permanent latch for each failed check of an accepted switch.
+An upgrade does not clear that latch. Create a new switch to replace a switch with fewer than two usable agents.
 `ServiceConfig.VerifiedClock` accepts this typed adapter instead of the explicit lab clock.
 The optional `clock_profile` configuration selects this path without the lab flag.
 The runtime requires exactly one clock mode.
