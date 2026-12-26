@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -27,10 +28,8 @@ func TestRenewalRefusesFastLocalClockBeforeSignature(t *testing.T) {
 			p, key, r := renewalFixture(t)
 			issued := time.Unix(9999, 0)
 			r.agentTime = func(id string) (time.Time, error) {
-				for _, absent := range item.outages {
-					if absent == id {
-						return time.Time{}, outage
-					}
+				if slices.Contains(item.outages, id) {
+					return time.Time{}, outage
 				}
 				return issued.Add(-item.leads[id]), nil
 			}

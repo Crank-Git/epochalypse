@@ -292,26 +292,32 @@ func (a Archive) manifest(limits Limits) ([]byte, error) {
 	if len(data) > maxManifestBytes || int64(len(data))+8 > limits.MaxBytes {
 		return nil, errors.New("backup manifest exceeds the byte limit")
 	}
-	remaining := limits.MaxBytes - int64(len(data)) - 8
+	if err := a.validateFileList(limits.MaxBytes - int64(len(data)) - 8); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+func (a Archive) validateFileList(remaining int64) error {
 	seen := make(map[string]bool, len(paths))
 	for _, file := range a.Files {
 		if !slices.Contains(paths, file.Path) || seen[file.Path] {
-			return nil, errors.New("backup contains an unexpected or duplicate path")
+			return errors.New("backup contains an unexpected or duplicate path")
 		}
 		seen[file.Path] = true
 		if file.UID < 0 || file.GID < 0 || file.Size < 1 || file.Size > remaining {
-			return nil, errors.New("backup contains invalid file metadata or exceeds the byte limit")
+			return errors.New("backup contains invalid file metadata or exceeds the byte limit")
 		}
 		remaining -= file.Size
 		digest, err := hex.DecodeString(file.SHA256)
 		if err != nil || len(digest) != sha256.Size {
-			return nil, errors.New("backup requires a SHA256 file digest")
+			return errors.New("backup requires a SHA256 file digest")
 		}
 	}
 	if !completePaths(seen) {
-		return nil, errors.New("backup requires every main-service file")
+		return errors.New("backup requires every main-service file")
 	}
-	return data, nil
+	return nil
 }
 
 func (a Archive) validateMetadata() error {

@@ -14,6 +14,26 @@ import (
 	"github.com/Crank-Git/epochalypse/internal/installation"
 )
 
+func writeCorruptBundle(t *testing.T, source, target string) {
+	t.Helper()
+	data, err := os.ReadFile(source) // #nosec G304 -- The test owns this temporary file.
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded capsule.RecoveryBundle
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	decoded.Record.ObjectSHA256 = strings.Repeat("0", 64)
+	data, err = json.Marshal(decoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCapsuleCommandsRecoverAfterLocalDeletion(t *testing.T) {
 	dir := t.TempDir()
 	record := recoveryCommandRecord(t, dir, capsule.Input{Mode: capsule.Public, Kind: capsule.File, Filename: "synthetic.bin", ReleaseAt: time.Now().Add(time.Hour).UTC().Truncate(time.Second)}, []byte{0, 255, 128, 1}, time.Now())
@@ -43,23 +63,8 @@ func TestCapsuleCommandsRecoverAfterLocalDeletion(t *testing.T) {
 	if code := Run([]string{"capsule", "open", "--bundle", bundle, "--output", output}, &stdout, &stderr); code == 0 {
 		t.Fatal("open replaces an existing output")
 	}
-	data, err = os.ReadFile(bundle) // #nosec G304 -- The test owns this temporary file.
-	if err != nil {
-		t.Fatal(err)
-	}
-	var decoded capsule.RecoveryBundle
-	if err := json.Unmarshal(data, &decoded); err != nil {
-		t.Fatal(err)
-	}
-	decoded.Record.ObjectSHA256 = strings.Repeat("0", 64)
-	data, err = json.Marshal(decoded)
-	if err != nil {
-		t.Fatal(err)
-	}
 	bad := filepath.Join(dir, "bad.json")
-	if err := os.WriteFile(bad, data, 0600); err != nil {
-		t.Fatal(err)
-	}
+	writeCorruptBundle(t, bundle, bad)
 	missing := filepath.Join(dir, "must-not-exist")
 	if code := Run([]string{"capsule", "open", "--bundle", bad, "--output", missing}, &stdout, &stderr); code == 0 {
 		t.Fatal("corrupt bundle succeeds")

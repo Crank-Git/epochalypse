@@ -107,7 +107,7 @@ func (c *systemCapture) readSample() (systemClockSample, error) {
 }
 
 func (c *systemCapture) valid(sample systemClockSample) bool {
-	if sample.beforeBoot < 0 || sample.beforeMono < 0 || sample.afterBoot < 0 || sample.afterMono < 0 {
+	if min(sample.beforeBoot, sample.beforeMono, sample.afterBoot, sample.afterMono) < 0 {
 		return false
 	}
 	if sample.bootID == "" || sample.afterBootID == "" || sample.bootID != c.bootID || sample.afterBootID != c.bootID ||

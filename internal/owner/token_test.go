@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -255,15 +256,15 @@ func TestTokenListIdentifiesATokenForRevocation(t *testing.T) {
 	if err != nil || len(tokens) != 2 {
 		t.Fatalf("token list: %v %v", tokens, err)
 	}
-	for _, token := range tokens {
-		if token.Name == "automation" {
-			if token.ID != leaked.ID || len(token.Scopes) != 1 || !token.ExpiresAt.Equal(now.Add(time.Hour)) || token.CreatedAt.IsZero() {
-				t.Fatalf("token metadata: %+v", token)
-			}
-			if err := s.RevokeToken(token.ID); err != nil {
-				t.Fatal(err)
-			}
-		}
+	index := slices.IndexFunc(tokens, func(token Token) bool { return token.Name == "automation" })
+	if index < 0 {
+		t.Fatalf("token list omits the leaked token: %v", tokens)
+	}
+	if token := tokens[index]; token.ID != leaked.ID || len(token.Scopes) != 1 || !token.ExpiresAt.Equal(now.Add(time.Hour)) || token.CreatedAt.IsZero() {
+		t.Fatalf("token metadata: %+v", token)
+	}
+	if err := s.RevokeToken(tokens[index].ID); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := s.AuthenticateToken(leaked.Token, "read", now); !errors.Is(err, ErrCredentials) {
 		t.Fatal("a listed token survives revocation")

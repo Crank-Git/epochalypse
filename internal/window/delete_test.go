@@ -48,7 +48,12 @@ func TestDeleteRemovesOneWindowWithItsRuns(t *testing.T) {
 	if runs, _, err := s.ListRuns(kept.ID, ""); err != nil || len(runs) != 1 {
 		t.Fatalf("deletion changes another window: %v %v", runs, err)
 	}
-	for range 2 {
+	requireFreeObjects(t, s, 2)
+}
+
+func requireFreeObjects(t *testing.T, s *Store, count int) {
+	t.Helper()
+	for range count {
 		if _, err := s.Create(validInput(), testNow); err != nil {
 			t.Fatalf("deletion keeps a quota charge: %v", err)
 		}

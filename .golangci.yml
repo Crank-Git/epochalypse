@@ -15,7 +15,7 @@ linters:
     - revive
   settings:
     gocyclo:
-      min-complexity: 16
+      min-complexity: 15
     revive:
       rules:
         - name: max-control-nesting

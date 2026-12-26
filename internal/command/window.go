@@ -41,7 +41,7 @@ func runWindow(args []string, stdout, stderr io.Writer) int {
 	if err := flags.Parse(args[2:]); err != nil {
 		return 2
 	}
-	if flags.NArg() != 0 || *zone == "" || *keyFile == "" || (args[1] != "create" && id == "") || (args[1] == "delete" && confirm != id) {
+	if flags.NArg() != 0 || *zone == "" || *keyFile == "" || !validWindowID(args[1], id, confirm) {
 		_, _ = fmt.Fprintln(stderr, "set --zone, --key-file, and the window fields; repeat the identifier in --confirm to delete; use flags only")
 		return 2
 	}
@@ -79,6 +79,10 @@ func executeWindow(state, zone, keyFile, id, confirm string, input window.Input,
 		return record, err
 	}
 	return store.Create(input, time.Now())
+}
+
+func validWindowID(command, id, confirm string) bool {
+	return command == "create" || id != "" && (command != "delete" || confirm == id)
 }
 
 // retentionFlags gives each command the same limits as the main server.

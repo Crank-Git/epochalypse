@@ -54,7 +54,11 @@ func TestDetectsRecoveryDelayAcrossEveryRenewalState(t *testing.T) {
 	if delayed != 141 {
 		t.Fatalf("got %d delayed schedules, want 141", delayed)
 	}
-	trace := results[10*3+2]
+	requireDelayedTrace(t, results[10*3+2])
+}
+
+func requireDelayedTrace(t *testing.T, trace RecoveryResult) {
+	t.Helper()
 	if trace.Observed.PublicShares != 0 || trace.Confirmed.Deadline != 100 || !trace.Later.ContentAvailable {
 		t.Fatal("hides schedule 10 with agent two unavailable")
 	}

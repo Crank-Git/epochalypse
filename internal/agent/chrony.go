@@ -272,23 +272,20 @@ func parseChronyMetrics(fields map[string]string) (chronyMetrics, error) {
 }
 
 func chronyValue(value, suffix string) (float64, error) {
-	value = strings.TrimPrefix(strings.TrimSpace(value), "+")
-	parts := strings.Fields(value)
-	if suffix == " seconds" {
-		if len(parts) == 2 && parts[1] == "seconds" {
-			value = parts[0]
-		} else if len(parts) == 6 && parts[1] == "seconds" && (parts[2] == "fast" || parts[2] == "slow") &&
-			parts[3] == "of" && parts[4] == "NTP" && parts[5] == "time" {
-			value = parts[0]
-		} else {
-			return 0, errChronyEvidence
-		}
-	} else if suffix == " ppm" && len(parts) == 2 && parts[1] == "ppm" {
-		value = parts[0]
-	} else {
+	parts := strings.Fields(strings.TrimPrefix(strings.TrimSpace(value), "+"))
+	if len(parts) == 0 {
 		return 0, errChronyEvidence
 	}
-	number, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+	switch strings.Join(parts[1:], " ") {
+	case strings.TrimSpace(suffix):
+	case "seconds fast of NTP time", "seconds slow of NTP time":
+		if suffix != " seconds" {
+			return 0, errChronyEvidence
+		}
+	default:
+		return 0, errChronyEvidence
+	}
+	number, err := strconv.ParseFloat(parts[0], 64)
 	if err != nil || !validClockNumber(number) {
 		return 0, errChronyEvidence
 	}

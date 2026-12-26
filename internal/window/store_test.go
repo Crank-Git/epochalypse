@@ -49,6 +49,11 @@ func TestStorePreservesSignedRecordsAfterRestart(t *testing.T) {
 	if _, err := restarted.Get("00000000000000000000000000000000"); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
 	}
+	assertOwnerOnlyDatabase(t, state)
+}
+
+func assertOwnerOnlyDatabase(t *testing.T, state string) {
+	t.Helper()
 	if info, err := os.Stat(filepath.Join(state, "v1", "windows.db")); err != nil || info.Mode().Perm() != 0600 {
 		t.Fatal("window database lacks owner-only access")
 	}

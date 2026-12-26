@@ -89,13 +89,10 @@ func TestCSRFBootstrapReusesAProtectedRandomCookie(t *testing.T) {
 			t.Fatalf("bootstrap does not reuse cookie: %d %s", w.Code, w.Body)
 		}
 	}
-	for _, existing := range []string{"", "short", "duplicate"} {
+	for _, existing := range [][]string{nil, {"short"}, {"duplicate", "duplicate"}} {
 		r := httptest.NewRequest("GET", "https://localhost/api/v1/csrf", nil)
-		if existing != "" {
-			r.AddCookie(&http.Cookie{Name: csrfCookieName, Value: existing, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
-		}
-		if existing == "duplicate" {
-			r.AddCookie(&http.Cookie{Name: csrfCookieName, Value: existing, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+		for _, value := range existing {
+			r.AddCookie(&http.Cookie{Name: csrfCookieName, Value: value, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
 		}
 		w := httptest.NewRecorder()
 		s.Handler(false).ServeHTTP(w, r)

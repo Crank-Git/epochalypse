@@ -100,27 +100,30 @@ func (s *Store) Create(input Input, content io.Reader, now time.Time) (Record, e
 	if err != nil {
 		return Record{}, err
 	}
-	err = s.db.Update(func(tx *bolt.Tx) error {
+	if err := s.insert(record.ID, encoded, key[:]); err != nil {
+		return Record{}, fmt.Errorf("persist capsule draft: %w", err)
+	}
+	return record, nil
+}
+
+func (s *Store) insert(id string, encoded, key []byte) error {
+	return s.db.Update(func(tx *bolt.Tx) error {
 		bucket := tx.Bucket([]byte(installation.CapsulesBucket))
 		keys := tx.Bucket([]byte(installation.CapsuleKeysBucket))
 		if bucket == nil || keys == nil {
 			return ErrIntegrity
 		}
-		if bucket.Get([]byte(record.ID)) != nil || keys.Get([]byte(record.ID)) != nil {
+		if bucket.Get([]byte(id)) != nil || keys.Get([]byte(id)) != nil {
 			return ErrIntegrity
 		}
 		if err := s.db.Admit(tx, 1, int64(len(encoded))+32); err != nil {
 			return err
 		}
-		if err := bucket.Put([]byte(record.ID), encoded); err != nil {
+		if err := bucket.Put([]byte(id), encoded); err != nil {
 			return err
 		}
-		return keys.Put([]byte(record.ID), key[:])
+		return keys.Put([]byte(id), key)
 	})
-	if err != nil {
-		return Record{}, fmt.Errorf("persist capsule draft: %w", err)
-	}
-	return record, nil
 }
 
 // Get returns an owner record independently of publication.

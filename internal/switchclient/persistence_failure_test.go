@@ -19,13 +19,9 @@ func TestArmRefusesUnprotectedOrConflictingIntentBeforeTransmission(t *testing.T
 			path := replicas.bundle + ".intent"
 			switch kind {
 			case "public", "different":
-				if err := os.WriteFile(path, []byte("existing owner intent"), 0o600); err != nil {
+				mode := map[string]os.FileMode{"public": 0o644, "different": 0o600}[kind]
+				if err := errors.Join(os.WriteFile(path, []byte("existing owner intent"), 0o600), os.Chmod(path, mode)); err != nil {
 					t.Fatal(err)
-				}
-				if kind == "public" {
-					if err := os.Chmod(path, 0o644); err != nil { // #nosec G302 -- This synthetic fixture verifies refusal of public intent files.
-						t.Fatal(err)
-					}
 				}
 			case "directory":
 				if err := os.Mkdir(path, 0o700); err != nil {

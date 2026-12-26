@@ -62,26 +62,7 @@ func TestSnapshotPreservesBothCompleteDatabases(t *testing.T) {
 		t.Fatal("snapshot loses provenance or files")
 	}
 	for _, file := range a.Files {
-		original, err := os.ReadFile(filepath.Join(source.Root, file.Path))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(original, readContent(t, file)) {
-			t.Fatal("snapshot changes complete file")
-		}
-		if file.UID != os.Getuid() || file.GID != os.Getgid() {
-			t.Fatal("snapshot loses numeric ownership")
-		}
-		info, err := os.Stat(file.SourcePath)
-		if err != nil || info.Mode().Perm() != 0600 {
-			t.Fatal("snapshot exposes private file")
-		}
-		if err := os.WriteFile(filepath.Join(source.Root, file.Path), []byte("changed source"), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(original, readContent(t, file)) {
-			t.Fatal("source mutation changes snapshot")
-		}
+		assertSnapshotFile(t, filepath.Join(source.Root, file.Path), file)
 	}
 	stage := a.stage
 	if err := a.Close(); err != nil {
@@ -89,6 +70,30 @@ func TestSnapshotPreservesBothCompleteDatabases(t *testing.T) {
 	}
 	if _, err := os.Stat(stage); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("snapshot close retains plaintext")
+	}
+}
+
+func assertSnapshotFile(t *testing.T, path string, file File) {
+	t.Helper()
+	original, err := os.ReadFile(path) // #nosec G304 -- The test owns this temporary file.
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(original, readContent(t, file)) {
+		t.Fatal("snapshot changes complete file")
+	}
+	if file.UID != os.Getuid() || file.GID != os.Getgid() {
+		t.Fatal("snapshot loses numeric ownership")
+	}
+	info, err := os.Stat(file.SourcePath)
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatal("snapshot exposes private file")
+	}
+	if err := os.WriteFile(path, []byte("changed source"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(original, readContent(t, file)) {
+		t.Fatal("source mutation changes snapshot")
 	}
 }
 

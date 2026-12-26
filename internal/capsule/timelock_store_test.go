@@ -120,6 +120,30 @@ func TestTimelockWrapperConsumesSharedBudget(t *testing.T) {
 	}
 }
 
+func damagedTimelock(t *testing.T, s *Store, record Record, name string) *Timelock {
+	t.Helper()
+	damaged := *record.Timelock
+	switch name {
+	case "missing wrapper":
+		return nil
+	case "chain":
+		damaged.ChainHash = "other"
+	case "round":
+		damaged.Round++
+	case "requested time":
+		damaged.RequestedAt = record.RequestedReleaseAt.Add(time.Second)
+	case "effective time":
+		damaged.EffectiveAt = damaged.EffectiveAt.Add(time.Second)
+	case "object":
+		other, err := s.Create(capsuleInput(Tlock), strings.NewReader("private text"), capsuleNow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		damaged.WrappedKey = other.Timelock.WrappedKey
+	}
+	return &damaged
+}
+
 func TestTimelockRecordRejectsMismatchedReleaseMetadata(t *testing.T) {
 	for _, name := range []string{"missing wrapper", "chain", "round", "requested time", "effective time", "object", "private proof"} {
 		t.Run(name, func(t *testing.T) {
@@ -128,24 +152,7 @@ func TestTimelockRecordRejectsMismatchedReleaseMetadata(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			switch name {
-			case "missing wrapper":
-				record.Timelock = nil
-			case "chain":
-				record.Timelock.ChainHash = "other"
-			case "round":
-				record.Timelock.Round++
-			case "requested time":
-				record.Timelock.RequestedAt = record.RequestedReleaseAt.Add(time.Second)
-			case "effective time":
-				record.Timelock.EffectiveAt = record.Timelock.EffectiveAt.Add(time.Second)
-			case "object":
-				other, err := s.Create(capsuleInput(Tlock), strings.NewReader("private text"), capsuleNow)
-				if err != nil {
-					t.Fatal(err)
-				}
-				record.Timelock.WrappedKey = other.Timelock.WrappedKey
-			}
+			record.Timelock = damagedTimelock(t, s, record, name)
 			data, err := encodeRecord(record)
 			if err != nil {
 				t.Fatal(err)

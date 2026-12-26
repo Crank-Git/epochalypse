@@ -42,15 +42,19 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		case "status", "demo", "clean-demo":
 			return runFoundation(args, stdout, stderr)
 		case "server", "dns", "agent":
-			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-			defer stop()
-			if args[0] == "agent" && len(args) > 1 && slices.Contains([]string{"serve", "initialize"}, args[1]) {
-				return runAgentRuntime(ctx, args, stdout, stderr)
-			}
-			return runService(ctx, args, stderr)
+			return runRuntime(args, stdout, stderr)
 		}
 	}
 	return runHelp(args, stdout, stderr)
+}
+
+func runRuntime(args []string, stdout, stderr io.Writer) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if args[0] == "agent" && len(args) > 1 && slices.Contains([]string{"serve", "initialize"}, args[1]) {
+		return runAgentRuntime(ctx, args, stdout, stderr)
+	}
+	return runService(ctx, args, stderr)
 }
 
 func runHelp(args []string, stdout, stderr io.Writer) int {
