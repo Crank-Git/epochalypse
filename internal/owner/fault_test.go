@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,10 +15,10 @@ import (
 func captureFaults(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	var output bytes.Buffer
-	previous := faultLog.Writer()
-	faultLog.SetOutput(&output)
+	previous := log.Writer()
+	log.SetOutput(&output)
 	faultBudget.second, faultBudget.lines = 0, 0
-	t.Cleanup(func() { faultLog.SetOutput(previous) })
+	t.Cleanup(func() { log.SetOutput(previous) })
 	return &output
 }
 
