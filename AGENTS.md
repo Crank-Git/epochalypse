@@ -3,7 +3,7 @@
 ## Project state
 
 epochalypse provides DNSSEC window experiments, time capsules, dead man’s switches, and DNS countdowns.
-The owner approved the spec on 2026-11-04. All planned software features are implemented. Actual-host verification and main promotion are deferred by the owner.
+The owner approved the spec on 2026-11-04. All planned software features are implemented. The first release is v0.1.0. Actual-host verification is still open.
 Read docs/specs/spec.md before work. Read the relevant docs/specs/features/ file before a feature change.
 The spec is public. Keep credentials, real secrets, and private infrastructure values outside tracked files.
 
@@ -52,7 +52,8 @@ Use dev for integration. Promote dev to main only through a separate owner-appro
 Each epic produces one integration pull request with required CI.
 Use test-first behavior changes and the exact quality gates from the spec.
 Every required test passes. First-party Go statement coverage reaches at least 90.00 percent.
-Keep switch production use disabled until the protocol review and maintainer decision pass.
+The protocol design review passed on 2026-11-05. docs/adr/0013-reviewed-switch-design.md records the maintainer decision.
+Keep switch production use disabled until actual-host verification passes and the maintainer approves production use.
 Approval of the project plan does not approve an unreviewed switch protocol.
 
 ## Issue filing gate
