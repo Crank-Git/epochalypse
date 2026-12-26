@@ -49,17 +49,17 @@ func TestReplayedRequestsShareOneReportEachSecond(t *testing.T) {
 
 func TestClockRejectionNamesItsReason(t *testing.T) {
 	for reason, reading := range map[string]Reading{
-		"release boundary is due":        {lower: 9_000},
-		"issue time is ahead of agent":   {lower: 1},
-		"disclosure or unsafe-clock lat": {},
+		"release boundary is due":      {lower: 9_000},
+		"issue time is ahead of agent": {lower: 1},
+		"unsafe-clock latch is set":    {},
 	} {
 		t.Run(reason, func(t *testing.T) {
 			f, tr, next := armedCheckinFixture(t)
 			tr.clock = func() (Reading, error) { return reading, nil }
 			if reading == (Reading{}) {
-				tr.clock = func() (Reading, error) { return Reading{}, ErrClock }
+				tr.clock = func() (Reading, error) { return Reading{}, ErrClockFault }
 				if err := tr.Publish(); err == nil {
-					t.Fatal("clock loss sets no latch")
+					t.Fatal("a clock fault sets no latch")
 				}
 			}
 			request, err := switchwire.SignFrame(next, f.ownerKey)

@@ -207,3 +207,20 @@ func TestSampledRestartCountsEveryRetainedShareSubset(t *testing.T) {
 		}
 	}
 }
+
+// A paused agent takes no sample. The next trusted sample decides alone.
+func TestPausedSamplesDelayReleaseWithoutEarlyDisclosure(t *testing.T) {
+	const boundary, epsilon = 110, 2
+	for resume := int64(103); resume <= boundary+1000; resume++ {
+		for _, offset := range []int64{-epsilon, 0, epsilon} {
+			rules, s := faultScenario(t)
+			m, err := NewSampledModel(rules, s.Initial, s.Start, epsilon)
+			requireFaultStep(t, err)
+			requireFaultStep(t, m.faults.Publish(0, ClockReading{UTC: resume + offset, Safe: true}))
+			released := m.faults.observer.public == 1
+			if released && resume < boundary || !released && resume >= boundary+2*epsilon {
+				t.Fatalf("resume at %d with offset %d: released=%t", resume, offset, released)
+			}
+		}
+	}
+}

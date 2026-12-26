@@ -206,7 +206,7 @@ func TestReadinessReportsRemainingCheckinsOnlyWhenArmed(t *testing.T) {
 	if report := service.Readiness(); report.RemainingCheckins == nil || *report.RemainingCheckins == 0 {
 		t.Fatalf("armed report=%+v", report)
 	}
-	tr.clock = func() (Reading, error) { return Reading{}, errors.New("clock loss") }
+	tr.clock = func() (Reading, error) { return Reading{}, ErrClockFault }
 	if err := tr.Publish(); !errors.Is(err, ErrClock) {
 		t.Fatal(err)
 	}

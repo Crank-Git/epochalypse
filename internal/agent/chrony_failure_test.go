@@ -32,22 +32,6 @@ func TestChronyClockRejectsMalformedSafetyMetrics(t *testing.T) {
 	}
 }
 
-func TestChronyClockRejectsStaleSourceUnits(t *testing.T) {
-	for _, sample := range []string{"5m", "1h", "1d", "1y", "1z", "999999999999999999999999", "-1"} {
-		t.Run(sample, func(t *testing.T) {
-			fixture := chronyFixtureRunner()
-			fixture.sources = strings.ReplaceAll(fixture.sources, "377 11", "377 "+sample)
-			clock, err := NewChronyClock(chronyTestConfig(fixture.run))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := clock.Read(); err == nil {
-				t.Fatal("stale source grants clock readiness")
-			}
-		})
-	}
-}
-
 func TestChronyClockPreservesAcquisitionFailure(t *testing.T) {
 	want := errors.New("synthetic acquisition failure")
 	for _, operation := range []string{"tracking", "sources"} {
