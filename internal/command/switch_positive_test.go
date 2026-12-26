@@ -25,31 +25,6 @@ import (
 	"github.com/Crank-Git/epochalypse/internal/switchwire"
 )
 
-func TestCLIArmsSwitchWithThreeDurableTLSAgents(t *testing.T) {
-	binary := os.Getenv("EPOCHALYPSE_SWITCH_ARM_BINARY")
-	if binary == "" {
-		return
-	}
-	root := t.TempDir()
-	ownerPublic, ownerPrivate, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	paths := newSwitchFixturePaths(root)
-	writeSwitchOwnerFiles(t, paths, ownerPublic, ownerPrivate)
-	fixture := newSwitchTLSServers(t)
-	describeSwitchAgents(t, fixture)
-	writeSwitchEnrollmentFiles(t, paths, fixture)
-	createAndPrepareSwitch(t, binary, paths)
-	plan := readSwitchPlan(t, paths.plan)
-	startSwitchAgentProcesses(t, binary, paths, plan, fixture, ownerPublic)
-	armAndExportSwitch(t, binary, paths)
-	verifySwitchArmRetries(t, binary, paths, fixture)
-	stopSwitchAgentProcesses(fixture)
-	assertAgentsArmed(t, paths, fixture)
-	verifyStandaloneSwitchRecovery(t, binary, paths, plan, fixture, ownerPublic)
-}
-
 type switchFixturePaths struct{ root, state, ownerKey, ownerPublic, plan, bundle, content, agents, pins, certs string }
 
 func newSwitchFixturePaths(root string) switchFixturePaths {
@@ -179,7 +154,9 @@ func startSwitchAgentProcesses(t *testing.T, binary string, paths switchFixtureP
 		writeFixtureFile(t, privateKeyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privateKey}), 0o600)
 		endpoint := strings.TrimPrefix(enrolled.Endpoint, "https://")
 		settingsPath := filepath.Join(root, "runtime.json")
-		settings := map[string]any{"authority": agent.Config{Directory: authority, CheckpointDirectory: filepath.Join(root, "checkpoint"), ExpectedVolumeID: "test-" + enrolled.ID}, "agent_id": enrolled.ID, "owner_key": owner, "certificate": plan.Certificate, "certificate_signature": plan.CertificateSignature, "signing_key": fixture.signingKeys[i], "age_identity": fixture.identities[i].String()}
+		settings := map[string]any{"authority": agent.Config{Directory: authority, CheckpointDirectory: filepath.Join(root, "checkpoint"), ExpectedVolumeID: "test-" + enrolled.ID}, "agent_id": enrolled.ID, "owner_key": owner, "certificate": plan.Certificate, "certificate_signature": plan.CertificateSignature, "signing_key_file": filepath.Join(root, "signing.key"), "age_identity_file": filepath.Join(root, "age.txt")}
+		writeFixtureFile(t, filepath.Join(root, "signing.key"), []byte(base64.StdEncoding.EncodeToString(fixture.signingKeys[i])), 0o600)
+		writeFixtureFile(t, filepath.Join(root, "age.txt"), []byte("# synthetic test identity\n"+fixture.identities[i].String()+"\n"), 0o600)
 		clockArgs := []string{"--lab-only-synthetic-clock"}
 		if i == 2 {
 			settings["clock_profile"] = writeSwitchClockProfile(t, root)

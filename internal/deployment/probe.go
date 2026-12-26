@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/Crank-Git/epochalypse/internal/runtimeinfo"
 	"github.com/Crank-Git/epochalypse/internal/switchclient"
 	"io"
@@ -73,12 +74,12 @@ func inspect(ctx context.Context, source *switchclient.HTTPSReplica, s Service, 
 	observed := Observation{ID: s.ID}
 	data, code, err := source.Metadata(ctx, s.Endpoint, "/version")
 	if err != nil || code != 200 {
-		observed.Error = "version unavailable"
+		observed.Error = unavailable("version", code, err)
 		return observed
 	}
 	version, err := decodeMetadata(data, role, id)
 	if err != nil {
-		observed.Error = "runtime identity or format mismatch"
+		observed.Error = "runtime identity or format mismatch: " + err.Error()
 		return observed
 	}
 	observed.IdentityVerified = true
@@ -86,12 +87,12 @@ func inspect(ctx context.Context, source *switchclient.HTTPSReplica, s Service, 
 	data, code, err = source.Metadata(ctx, s.Endpoint, "/healthz")
 	observed.Healthy = err == nil && code == 200 && string(data) == "ok\n"
 	if !observed.Healthy {
-		observed.Error = "liveness unavailable"
+		observed.Error = unavailable("liveness", code, err)
 		return observed
 	}
 	data, code, err = source.Metadata(ctx, s.Endpoint, "/readyz")
 	if err != nil || (code != 200 && code != 503) {
-		observed.Error = "readiness unavailable"
+		observed.Error = unavailable("readiness", code, err)
 		observed.Metadata.Ready = false
 		return observed
 	}
@@ -103,6 +104,13 @@ func inspect(ctx context.Context, source *switchclient.HTTPSReplica, s Service, 
 	}
 	observed.Metadata = readiness
 	return observed
+}
+
+func unavailable(check string, code int, err error) string {
+	if err != nil {
+		return check + " unavailable: " + err.Error()
+	}
+	return fmt.Sprintf("%s unavailable: status %d", check, code)
 }
 
 func decodeMetadata(data []byte, role, id string) (runtimeinfo.Report, error) {

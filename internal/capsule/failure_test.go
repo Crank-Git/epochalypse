@@ -72,6 +72,10 @@ func TestCapsuleContractsRejectInvalidAndMissingIdentifiers(t *testing.T) {
 	if key, err := s.Key(testID, time.Time{}); !errors.Is(err, ErrInput) || key != [32]byte{} {
 		t.Fatalf("key access accepts an absent clock: %v", err)
 	}
+}
+
+func TestClosedCapsuleStoreRejectsEachOperation(t *testing.T) {
+	s := capsuleStore(t, 32)
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}

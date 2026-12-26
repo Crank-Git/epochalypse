@@ -217,3 +217,25 @@ func TestJobsUsePrivateTargetsAfterAdmissionReturns(t *testing.T) {
 		t.Fatal("caller mutation invalidates durable completion")
 	}
 }
+
+func TestJobsStayAvailableAfterTheOwnerDeletesAWindow(t *testing.T) {
+	store, w, targets := jobsFixture(t)
+	jobs, err := NewJobs(store, targets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer jobs.Close()
+	jobs.query = func(ctx context.Context, name string, target observation.Target) observation.Result {
+		if err := store.Delete(ctx, w.ID, w.ID); err != nil && !errors.Is(err, window.ErrNotFound) {
+			t.Error(err)
+		}
+		return Observe(ctx, name, target)
+	}
+	if _, err := jobs.Start(w.ID); err != nil {
+		t.Fatal(err)
+	}
+	jobs.wg.Wait()
+	if !jobs.Available() {
+		t.Fatal("one deleted window stops every comparison")
+	}
+}

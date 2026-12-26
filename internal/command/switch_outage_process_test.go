@@ -36,10 +36,14 @@ func TestSwitchOutageAgentProcess(t *testing.T) {
 	if err := json.Unmarshal(data, &settings); err != nil {
 		t.Fatal(err)
 	}
+	signingKey, ageIdentity, err := readAgentKeys(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
 	runtime, err := agent.OpenService(agent.ServiceConfig{Authority: settings.Authority, LabOnlySyntheticClock: true,
 		Transition: agent.TransitionConfig{OwnerKey: settings.OwnerKey, EnrollmentBody: settings.Certificate,
 			EnrollmentSignature: settings.CertificateSignature, AgentID: settings.AgentID,
-			SigningKey: settings.SigningKey, AgeIdentity: settings.AgeIdentity, ReadClock: func() (agent.Reading, error) { return readOutageClock(root) }}})
+			SigningKey: signingKey, AgeIdentity: ageIdentity, ReadClock: func() (agent.Reading, error) { return readOutageClock(root) }}})
 	if err != nil {
 		t.Fatal(err)
 	}

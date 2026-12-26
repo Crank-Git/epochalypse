@@ -56,12 +56,10 @@ func TestCountdownAuthorityOmitsRetainedPreviousZone(t *testing.T) {
 	}
 	defer func() { _ = store.Close() }()
 	a.countdowns = store
-	snapshot, err := a.current(now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, exists := snapshot.nodes[old.Name]; exists || len(snapshot.names) != 1 {
-		t.Fatal("new zone exposes the retained previous-zone record")
+	for name, rcode := range map[string]uint16{old.Name: dns.RcodeRefused, "c" + old.ID + "." + a.zone: dns.RcodeNameError} {
+		if reply := query(t, a, name, dns.TypeTXT, true, false, now); reply.Rcode != rcode || len(reply.Answer) != 0 {
+			t.Fatalf("new zone exposes the retained previous-zone record: %s", reply)
+		}
 	}
 	if retained, err := store.Get(old.ID); err != nil || retained != old {
 		t.Fatalf("zone change alters retained record: %v", err)

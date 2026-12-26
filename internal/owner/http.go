@@ -32,6 +32,7 @@ func (s *Store) Handler(lab bool) http.Handler {
 	mux.Handle("DELETE /api/v1/session", s.RequireOwner(http.HandlerFunc(s.signOut)))
 	mux.HandleFunc("POST /owner/sign-in", s.signIn)
 	mux.Handle("POST /owner/sign-out", s.RequireOwner(http.HandlerFunc(s.signOut)))
+	mux.Handle("GET /api/v1/tokens", s.RequireOwner(http.HandlerFunc(s.listTokens)))
 	mux.Handle("POST /api/v1/tokens", s.RequireOwner(http.HandlerFunc(s.createToken)))
 	mux.Handle("DELETE /api/v1/tokens/{id}", s.RequireOwner(http.HandlerFunc(s.revokeToken)))
 	return SecureHandler(lab, mux)
@@ -68,8 +69,9 @@ func APIError(w http.ResponseWriter, status int, code, message string, fields ma
 func (s *Store) page(w http.ResponseWriter, r *http.Request) {
 	signedIn := false
 	if cookie, err := r.Cookie(cookieName); err == nil && len(r.Header.Values("Authorization")) == 0 {
-		_, err = s.Authenticate(cookie.Value, time.Now())
+		_, err = s.authenticateSession(cookie.Value, s.webNow, true)
 		if err != nil && !errors.Is(err, ErrCredentials) {
+			LogFault(w, err)
 			dashboardUnavailable(w)
 			return
 		}
@@ -153,6 +155,7 @@ func (s *Store) signIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		LogFault(w, err)
 		webError(w, 503, "unavailable", "Owner access is unavailable.")
 		return
 	}
@@ -180,6 +183,7 @@ func (s *Store) signOut(w http.ResponseWriter, r *http.Request) {
 			webError(w, 401, "invalid_credentials", "Invalid credentials.")
 			return
 		}
+		LogFault(w, err)
 		webError(w, 503, "unavailable", "Owner access is unavailable.")
 		return
 	}

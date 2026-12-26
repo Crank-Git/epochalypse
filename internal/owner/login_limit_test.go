@@ -61,18 +61,22 @@ func TestLoginWindowResetsAtItsBoundary(t *testing.T) {
 	}
 }
 
-func TestLoginLimitsIdentityAcrossPeerSources(t *testing.T) {
+func TestLoginFailuresFromOtherSourcesDoNotBlockTheOwner(t *testing.T) {
 	var limiter loginLimiter
-	now := time.Now()
-	for attempt := range 5 {
-		_, err := limiter.attempt(fmt.Sprint(attempt), func() time.Time { return now }, func(time.Time) (string, error) { return "", ErrCredentials })
-		if !errors.Is(err, ErrCredentials) {
-			t.Fatal(err)
+	clock := func() time.Time { return time.Unix(1, 0) }
+	fail := func(time.Time) (string, error) { return "", ErrCredentials }
+	for source := range 2 * maxLoginSources {
+		for range 5 {
+			if _, err := limiter.attempt(fmt.Sprint(source), clock, fail); !errors.Is(err, ErrCredentials) {
+				t.Fatal(err)
+			}
 		}
 	}
-	_, err := limiter.attempt("new-peer", func() time.Time { return now }, func(time.Time) (string, error) { t.Fatal("identity cooldown permits a password check"); return "", nil })
-	if !errors.Is(err, errLoginLimited) {
-		t.Fatal("source rotation bypasses identity limit")
+	if len(limiter.sources) != maxLoginSources {
+		t.Fatalf("source map bound: %d", len(limiter.sources))
+	}
+	if _, err := limiter.attempt("owner", clock, func(time.Time) (string, error) { return "session", nil }); err != nil {
+		t.Fatalf("other sources block the owner: %v", err)
 	}
 }
 
@@ -107,11 +111,15 @@ func TestLoginSourceStateHasABoundAndExpires(t *testing.T) {
 	}
 	clock := func() time.Time { return now }
 	fail := func(time.Time) (string, error) { return "", ErrCredentials }
-	if _, err := limiter.attempt("new-peer", clock, fail); !errors.Is(err, errLoginLimited) || len(limiter.sources) != maxLoginSources {
+	limiter.sources["0"] = loginFailures{count: 1, start: now.Add(-time.Minute)}
+	if _, err := limiter.attempt("1", clock, fail); !errors.Is(err, ErrCredentials) || len(limiter.sources) != maxLoginSources {
+		t.Fatal("existing source fails at capacity")
+	}
+	if _, err := limiter.attempt("new-peer", clock, fail); !errors.Is(err, ErrCredentials) || len(limiter.sources) != maxLoginSources {
 		t.Fatal("source map exceeds its bound")
 	}
-	if _, err := limiter.attempt("0", clock, fail); !errors.Is(err, ErrCredentials) {
-		t.Fatal("existing source fails at capacity")
+	if _, exists := limiter.sources["0"]; exists {
+		t.Fatal("source map keeps its oldest entry at capacity")
 	}
 	now = now.Add(loginWindow)
 	if _, err := limiter.attempt("new-peer", clock, fail); !errors.Is(err, ErrCredentials) || len(limiter.sources) != 1 {
@@ -119,7 +127,7 @@ func TestLoginSourceStateHasABoundAndExpires(t *testing.T) {
 	}
 }
 
-func TestLoginSourceCooldownRejectsWithoutIdentityState(t *testing.T) {
+func TestLoginSourceCooldownRejectsAPasswordCheck(t *testing.T) {
 	now := time.Now()
 	limiter := loginLimiter{sources: map[string]loginFailures{"peer": {count: 5, start: now, until: now.Add(loginWindow)}}}
 	_, err := limiter.attempt("peer", func() time.Time { return now }, func(time.Time) (string, error) { t.Fatal("source cooldown permits a password check"); return "", nil })
@@ -136,7 +144,7 @@ func TestLoginServiceErrorsDoNotConsumeFailures(t *testing.T) {
 			t.Fatal("service failure consumes an attempt")
 		}
 	}
-	if limiter.identity.count != 0 || len(limiter.sources) != 0 {
+	if len(limiter.sources) != 0 {
 		t.Fatal("service failure creates state")
 	}
 }
@@ -144,7 +152,8 @@ func TestLoginServiceErrorsDoNotConsumeFailures(t *testing.T) {
 func TestPeerSourceUsesOnlyTheSocketAddress(t *testing.T) {
 	for remote, want := range map[string]string{
 		"192.0.2.1:1234": "192.0.2.1", "192.0.2.1:4321": "192.0.2.1",
-		"[::ffff:192.0.2.1]:1234": "192.0.2.1", "[2001:db8::1]:1234": "2001:db8::1",
+		"[::ffff:192.0.2.1]:1234": "192.0.2.1", "[2001:db8::1]:1234": "2001:db8::/64",
+		"[2001:db8::ffff:0:0:1]:1234": "2001:db8::/64", "[2001:db8:0:1::1]:1234": "2001:db8:0:1::/64",
 		"hostname:1234": "unknown", "": "unknown", "untrusted": "unknown",
 	} {
 		if got := peerSource(remote); got != want {

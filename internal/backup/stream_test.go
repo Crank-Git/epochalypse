@@ -27,6 +27,20 @@ func TestArchiveSupportsRetainedStateAbove32MiB(t *testing.T) {
 	}
 }
 
+func assertOwnerOnlyStage(t *testing.T, result Archive) {
+	t.Helper()
+	for _, file := range result.Files {
+		info, err := os.Stat(file.SourcePath)
+		if err != nil || info.Mode().Perm() != 0600 {
+			t.Fatal("restored file permits other users")
+		}
+	}
+	info, err := os.Stat(result.stage)
+	if err != nil || info.Mode().Perm() != 0700 {
+		t.Fatal("restore stage permits other users")
+	}
+}
+
 func TestArchiveStreamsLargePayloadWithBoundedReads(t *testing.T) {
 	identity, err := age.GenerateX25519Identity()
 	if err != nil {
@@ -67,16 +81,7 @@ func TestArchiveStreamsLargePayloadWithBoundedReads(t *testing.T) {
 	if result.Files[0].Size != size {
 		t.Fatal("large payload changes size")
 	}
-	for _, file := range result.Files {
-		info, err := os.Stat(file.SourcePath)
-		if err != nil || info.Mode().Perm() != 0600 {
-			t.Fatal("restored file permits other users")
-		}
-	}
-	info, err := os.Stat(result.stage)
-	if err != nil || info.Mode().Perm() != 0700 {
-		t.Fatal("restore stage permits other users")
-	}
+	assertOwnerOnlyStage(t, result)
 	if err := result.Close(); err != nil {
 		t.Fatal(err)
 	}

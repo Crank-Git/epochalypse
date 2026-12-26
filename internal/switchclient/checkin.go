@@ -14,13 +14,21 @@ import (
 // Renewer sends owner-signed requests directly to enrolled agents.
 type Renewer interface {
 	Checkin(context.Context, switchwire.Agent, switchwire.Envelope) (switchwire.Envelope, error)
+	AgentTime(context.Context, switchwire.Agent) (time.Time, error)
 }
+
+// maximumIssueLead is the greatest lead that an agent permits over its own time.
+const maximumIssueLead = 2 * time.Second
 
 // AgentEvidence reports one independently authenticated durable receipt.
 type AgentEvidence struct {
 	ID      string               `json:"id"`
 	State   string               `json:"state"`
 	Receipt *switchwire.Envelope `json:"receipt,omitempty"`
+	// Error gives the reason for an uncertain state after the latest request.
+	Error string `json:"error,omitempty"`
+	// RemainingCheckins is a lower bound from the latest accepted request.
+	RemainingCheckins *uint64 `json:"remaining_checkins,omitempty"`
 }
 
 // Renewal reports confirmed authority separately from already-issued intent.
@@ -66,6 +74,7 @@ func InitializeRenewal(path string, p Plan, key ed25519.PrivateKey, request swit
 }
 
 // Renew journals signed intent before any send and resumes incomplete intent exactly.
+// A resumed intent keeps its older deadline. After its confirmation, Renew also signs and sends a fresh intent.
 func Renew(ctx context.Context, path string, p Plan, key ed25519.PrivateKey, transport Renewer, issued time.Time) (Renewal, error) {
 	e, _, err := validatePlan(p, key)
 	if err != nil {
@@ -83,40 +92,104 @@ func Renew(ctx context.Context, path string, p Plan, key ed25519.PrivateKey, tra
 	if err != nil {
 		return r, err
 	}
-	if r.Confirmed {
-		if err := persistConfirmedRenewal(path, frame.State.Sequence, r, e); err != nil {
-			r.Confirmed = false
+	if !r.Confirmed {
+		if r, err = sendRenewal(ctx, path, r, frame, e, transport); err != nil || !r.Confirmed {
 			return r, err
 		}
-		frame, err = nextRenewal(frame, e, issued)
-		if err != nil {
-			return r, err
-		}
-		r.Request, err = switchwire.SignFrame(frame, key)
-		if err != nil {
-			return r, err
-		}
-		r.Receipts = map[string]switchwire.Envelope{}
 	}
+	if err := persistConfirmedRenewal(path, frame.State.Sequence, r, e); err != nil {
+		r.Confirmed = false
+		return r, err
+	}
+	if err := checkIssueTime(ctx, e, transport, issued); err != nil {
+		return r, err
+	}
+	frame, err = nextRenewal(frame, e, issued)
+	if err != nil {
+		return r, err
+	}
+	r.Request, err = switchwire.SignFrame(frame, key)
+	if err != nil {
+		return r, err
+	}
+	r.Receipts = map[string]switchwire.Envelope{}
+	return sendRenewal(ctx, path, r, frame, e, transport)
+}
+
+// checkIssueTime refuses a signature that agents reject until their time reaches it.
+// Two agents must agree, so one faulty agent cannot block a check-in.
+func checkIssueTime(ctx context.Context, e switchwire.AdmittedEnrollment, transport Renewer, issued time.Time) error {
+	type sample struct {
+		lead time.Duration
+		err  error
+	}
+	samples := make(chan sample, len(e.Agents))
+	for _, a := range e.Agents {
+		go func() {
+			agentTime, err := transport.AgentTime(ctx, a)
+			if err != nil {
+				err = fmt.Errorf("agent %s: %w", a.ID, err)
+			}
+			samples <- sample{lead: issued.Sub(agentTime), err: err}
+		}()
+	}
+	var failures []error
+	ahead := 0
+	var lead time.Duration
+	for range e.Agents {
+		s := <-samples
+		if s.err != nil {
+			failures = append(failures, s.err)
+			continue
+		}
+		if s.lead.Truncate(time.Second) > maximumIssueLead {
+			ahead++
+			lead = max(lead, s.lead)
+		}
+	}
+	if len(failures) > 1 {
+		return fmt.Errorf("fewer than two agents answer; no check-in is signed: %w", errors.Join(failures...))
+	}
+	if ahead > 1 {
+		return fmt.Errorf("the local clock is %s ahead of the agents; no check-in is signed; correct the local clock", lead.Truncate(time.Second))
+	}
+	return nil
+}
+
+// sendRenewal persists the exact request before any send and retains each valid receipt.
+func sendRenewal(ctx context.Context, path string, r Renewal, frame switchwire.Frame, e switchwire.AdmittedEnrollment, transport Renewer) (Renewal, error) {
 	// A previous sync can fail while exact bytes remain visible after restart.
 	if err := persistEnvelope(requestPath(path, frame.State.Sequence), r.Request); err != nil {
 		return r, err
 	}
-	r = renewalView(r, frame, r.Request, r.Receipts, e)
+	reasons := map[string]string{}
+	view := func() Renewal {
+		result := renewalView(r, frame, r.Request, r.Receipts, e)
+		for i := range result.Agents {
+			if result.Agents[i].Receipt == nil {
+				result.Agents[i].Error = reasons[result.Agents[i].ID]
+			}
+		}
+		return result
+	}
 	for _, a := range e.Agents {
 		if err := ctx.Err(); err != nil {
-			return renewalView(r, frame, r.Request, r.Receipts, e), err
+			return view(), err
 		}
 		receipt, err := transport.Checkin(ctx, a, r.Request)
-		if err != nil || !validRenewalReceipt(receipt, frame.State, e, a.ID) {
+		if err == nil && !validRenewalReceipt(receipt, frame.State, e, a.ID) {
+			err = errors.New("the agent receipt does not match the signed request")
+		}
+		if err != nil {
+			reasons[a.ID] = err.Error()
 			continue
 		}
 		if err := persistEnvelope(receiptPath(path, frame.State.Sequence, a.ID), receipt); err != nil {
-			return renewalView(r, frame, r.Request, r.Receipts, e), err
+			return view(), err
 		}
 		r.Receipts[a.ID] = receipt
 	}
-	return renewalView(r, frame, r.Request, r.Receipts, e), nil
+	return view(), nil
 }
 
 func persistConfirmedRenewal(path string, sequence uint64, r Renewal, e switchwire.AdmittedEnrollment) error {

@@ -74,6 +74,9 @@ func TestSwitchArmRejectsUnavailableOrDifferentDraft(t *testing.T) {
 			if code := Run(armCommandArguments(o), &stdout, &stderr); code != 1 || stdout.Len() != 0 || stderr.Len() == 0 {
 				t.Fatalf("failed arm: code=%d out=%q error=%q", code, &stdout, &stderr)
 			}
+			if name == "unreachable replicas" {
+				assertUnreachableDiagnostic(t, stderr.String())
+			}
 			if bytes.Contains(stderr.Bytes(), p.Ciphertext) || strings.Contains(stderr.String(), base64.StdEncoding.EncodeToString(key)) {
 				t.Fatal("arm diagnostic exposes protected input")
 			}
@@ -81,6 +84,13 @@ func TestSwitchArmRejectsUnavailableOrDifferentDraft(t *testing.T) {
 				t.Fatalf("failed prepare creates export: %v", err)
 			}
 		})
+	}
+}
+
+func assertUnreachableDiagnostic(t *testing.T, diagnostic string) {
+	t.Helper()
+	if strings.Count(diagnostic, "agent HTTPS identity is not pinned") != 3 || !strings.Contains(diagnostic, "prepare remains uncertain") || strings.Contains(diagnostic, "arm request is unavailable") {
+		t.Fatalf("failed arm hides its cause: %q", diagnostic)
 	}
 }
 

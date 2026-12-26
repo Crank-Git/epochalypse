@@ -53,6 +53,53 @@ func (s *Store) Bundle(id string, now time.Time) (RecoveryBundle, error) {
 	return bundle, nil
 }
 
+// OpenPublished returns the public record with its plaintext after complete authentication.
+// An error can accompany the record, because the manifest stays public while the content is unavailable.
+func (s *Store) OpenPublished(ctx context.Context, id string, source BeaconSource, now time.Time) (Record, []byte, error) {
+	if !validStoredTime(now) {
+		return Record{}, nil, ErrInput
+	}
+	record, err := s.Published(id)
+	if err != nil {
+		return Record{}, nil, err
+	}
+	if record.Mode != Public && now.Before(*record.EffectiveReleaseAt) {
+		return record, nil, ErrTooEarly
+	}
+	var key [32]byte
+	defer clear(key[:])
+	if record.Mode == Tlock {
+		key, err = record.Timelock.OpenKey(ctx, source, now)
+	} else {
+		err = s.db.View(func(tx *bolt.Tx) error {
+			var err error
+			key, err = keyAt(tx, id)
+			return err
+		})
+	}
+	if err != nil {
+		return record, nil, err
+	}
+	plaintext, err := record.open(key)
+	if err != nil {
+		return record, nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		clear(plaintext)
+		return record, nil, err
+	}
+	return record, plaintext, nil
+}
+
+func (r Record) open(key [32]byte) ([]byte, error) {
+	plaintext, err := OpenObject(r.ID, r.Version, r.Object, key, max(1, r.PlaintextBytes))
+	if err != nil || len(plaintext) != r.PlaintextBytes {
+		clear(plaintext)
+		return nil, ErrIntegrity
+	}
+	return plaintext, nil
+}
+
 // Open authenticates the complete content before it returns plaintext.
 func (b RecoveryBundle) Open(ctx context.Context, source BeaconSource, now time.Time) ([]byte, error) {
 	if !validStoredTime(now) {
@@ -72,10 +119,9 @@ func (b RecoveryBundle) Open(ctx context.Context, source BeaconSource, now time.
 	if err != nil {
 		return nil, err
 	}
-	plaintext, err := OpenObject(b.Record.ID, b.Record.Version, b.Record.Object, key, max(1, b.Record.PlaintextBytes))
-	if err != nil || len(plaintext) != b.Record.PlaintextBytes {
-		clear(plaintext)
-		return nil, ErrIntegrity
+	plaintext, err := b.Record.open(key)
+	if err != nil {
+		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		clear(plaintext)

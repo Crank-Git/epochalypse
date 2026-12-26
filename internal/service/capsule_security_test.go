@@ -171,7 +171,10 @@ func TestCapsuleWorkSlotsCoverEveryCryptoRoute(t *testing.T) {
 	for range cap(h.api.slots) {
 		h.api.slots <- struct{}{}
 	}
-	requests := []*http.Request{h.upload(t, "server-held", "1234"), httptest.NewRequest("GET", "https://localhost/api/v1/capsules/"+manifest.ID, nil), httptest.NewRequest("POST", "https://localhost/api/v1/capsules/"+manifest.ID+"/publish", nil), httptest.NewRequest("GET", "https://localhost/api/v1/public/capsules/"+manifest.ID+"/key", nil)}
+	if w := h.key(manifest.ID); w.Code != 200 {
+		t.Fatalf("owner work blocks a public read: %d", w.Code)
+	}
+	requests := []*http.Request{h.upload(t, "server-held", "1234"), httptest.NewRequest("GET", "https://localhost/api/v1/capsules/"+manifest.ID, nil), httptest.NewRequest("POST", "https://localhost/api/v1/capsules/"+manifest.ID+"/publish", nil)}
 	for _, request := range requests {
 		request.Header.Set("Authorization", "Bearer "+h.bearer)
 		w := h.send(request)
@@ -182,8 +185,14 @@ func TestCapsuleWorkSlotsCoverEveryCryptoRoute(t *testing.T) {
 	for range cap(h.api.slots) {
 		<-h.api.slots
 	}
-	if w := h.key(manifest.ID); w.Code != 200 || len(h.api.slots) != 0 {
-		t.Fatalf("work capacity does not recover: %d", w.Code)
+	for range cap(h.api.publicSlots) {
+		h.api.publicSlots <- struct{}{}
+	}
+	if w := h.key(manifest.ID); w.Code != 429 || w.Header().Get("Retry-After") != "1" || strings.Contains(w.Body.String(), `"key":`) {
+		t.Fatalf("public work limit: %d %s", w.Code, w.Body)
+	}
+	if w := h.send(h.upload(t, "server-held", "1234")); w.Code != 201 || len(h.api.slots) != 0 {
+		t.Fatalf("anonymous work blocks the owner: %d %s", w.Code, w.Body)
 	}
 }
 

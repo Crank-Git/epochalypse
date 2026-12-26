@@ -11,7 +11,7 @@ const CapsuleHTML = `<!doctype html>
 <p>CLI tlock preparation stays on the owner's machine. It sends neither plaintext nor the unwrapped content key to the server.</p>
 <p>Tlock uses the pinned quicknet beacon round at or after the requested time. Beacon failure can delay availability. Published ciphertext cannot be recalled.</p>
 </section>
-<p id="allowance" data-limit="{{.}}">Maximum plaintext: {{.}} bytes. Text must use UTF-8. Files remain opaque bytes.</p>
+<p id="allowance" data-limit="{{.Limit}}">Maximum plaintext: {{.Limit}} bytes. Text must use UTF-8. Files remain opaque bytes.</p>
 <noscript>Enable JavaScript to prepare and publish a capsule.</noscript>
 <form id="create-capsule"><fieldset disabled id="capsule-fields"><legend>Private draft</legend>
 <p><label for="mode">Mode</label> <select id="mode" required><option value="server-held">Server-held</option><option value="public">Public</option><option value="tlock">tlock</option></select></p>
@@ -21,6 +21,9 @@ const CapsuleHTML = `<!doctype html>
 <p id="text-input"><label for="content">Text</label> <textarea id="content" rows="6"></textarea></p>
 <p id="file-input" hidden><label for="content-file">File</label> <input id="content-file" type="file"></p>
 <button id="create" type="submit">Create draft</button></fieldset></form>
+<section aria-labelledby="retained-heading"><h2 id="retained-heading">Retained capsules</h2>
+<p>Select a capsule to publish, export, or delete it.</p>
+<ul id="capsule-list">{{range .Capsules}}<li data-id="{{.ID}}"><strong>{{if .Title}}{{.Title}}{{else}}Untitled{{end}}</strong><p>{{if .PublishedAt}}Published{{else}}Private draft{{end}}. Mode: {{.Mode}}. Requested release: <time>{{.RequestedReleaseAt.Format "2006-01-02T15:04:05Z"}}</time></p><p><code>{{.ID}}</code></p><button type="button" data-open="{{.ID}}">Manage capsule</button></li>{{end}}</ul></section>
 <section id="draft" hidden aria-labelledby="draft-heading"><h2 id="draft-heading">Capsule metadata</h2><pre id="metadata"></pre>
 <p>Publication exposes the manifest. Public mode also exposes its key immediately. Public copies remain outside your control.</p>
 <button id="publish" type="button" disabled>Publish capsule</button>
@@ -43,6 +46,7 @@ const kind = document.querySelector('#kind');
 const limit = Number(document.querySelector('#allowance').dataset.limit);
 let proof;
 let draft;
+const list = document.querySelector('#capsule-list');
 const showError = error => { status.textContent = error.message; };
 async function request(path, options = {}) {
   const response = await fetch(path, {...options, credentials: 'same-origin', signal: AbortSignal.timeout(15000)});
@@ -57,6 +61,30 @@ function showMetadata(value) {
   document.querySelector('#export-capsule').hidden = !value.published_at;
   document.querySelector('#export-link').href = '/api/v1/public/capsules/' + value.id + '/bundle';
 }
+function listCapsule(value) {
+  const item = document.createElement('li'); item.dataset.id = value.id;
+  const title = document.createElement('strong'); title.textContent = value.title || 'Untitled';
+  const state = document.createElement('p');
+  state.textContent = (value.published_at ? 'Published' : 'Private draft') + '. Mode: ' + value.mode + '. Requested release: ' + value.requested_release_at;
+  const id = document.createElement('p'); id.append(document.createElement('code')); id.firstChild.textContent = value.id;
+  const button = document.createElement('button'); button.type = 'button'; button.dataset.open = value.id; button.textContent = 'Manage capsule';
+  item.append(title, state, id, button);
+  const previous = list.querySelector('[data-id="' + value.id + '"]');
+  if (previous) previous.replaceWith(item); else list.append(item);
+}
+list.addEventListener('click', async event => {
+  const id = event.target.dataset.open;
+  if (!id || fields.disabled) return;
+  fields.disabled = true;
+  try {
+    const value = await request('/api/v1/capsules/' + id);
+    draft = value.id;
+    showMetadata(value);
+    publish.disabled = Boolean(value.published_at);
+    status.textContent = value.published_at ? 'Published capsule selected.' : 'Private draft selected. Review the mode before publication.';
+  } catch (error) { showError(error); }
+  finally { fields.disabled = false; }
+});
 kind.addEventListener('change', () => {
   document.querySelector('#text-input').hidden = kind.value !== 'text';
   document.querySelector('#file-input').hidden = kind.value !== 'file';
@@ -78,11 +106,13 @@ form.addEventListener('submit', async event => {
     } else {
       const text = document.querySelector('#content').value;
       if (new TextEncoder().encode(text).length > limit) throw new Error('The capsule content exceeds its byte limit.');
-      data.append('content', text);
+      // Form encoding changes line endings in a string value, but it preserves a file.
+      data.append('content', new Blob([text], {type: 'text/plain'}), 'capsule.txt');
     }
     const value = await request('/api/v1/capsules', {method: 'POST', headers: {'X-CSRF-Token': proof}, body: data});
     draft = value.id;
     showMetadata(value);
+    listCapsule(value);
     document.querySelector('#content').value = '';
     document.querySelector('#content-file').value = '';
     publish.disabled = false;
@@ -96,6 +126,7 @@ publish.addEventListener('click', async () => {
   try {
     const value = await request('/api/v1/capsules/' + draft + '/publish', {method: 'POST', headers: {'X-CSRF-Token': proof}});
     showMetadata(value);
+    listCapsule(value);
     const messages = {
       public: 'Published. The public-mode key is available immediately.',
       'server-held': 'Published. The server withholds its key until ' + value.effective_release_at + '. An outage can delay availability.',
@@ -120,6 +151,7 @@ document.querySelector('#delete-capsule').addEventListener('submit', async event
   document.querySelector('#delete').disabled = true;
   try {
     await request('/api/v1/capsules/' + draft, {method: 'DELETE', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': proof}, body: JSON.stringify({confirm: confirmation})});
+    list.querySelector('[data-id="' + draft + '"]')?.remove();
     draft = undefined;
     document.querySelector('#draft').hidden = true;
     document.querySelector('#metadata').textContent = '';

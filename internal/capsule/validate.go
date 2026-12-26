@@ -18,10 +18,7 @@ func prepareInput(input Input, now time.Time) (Input, error) {
 	}
 	input.Title = strings.TrimSpace(input.Title)
 	if input.Filename == "" {
-		input.Filename = "capsule.bin"
-		if input.Kind == Text {
-			input.Filename = "capsule.txt"
-		}
+		input.Filename = map[Kind]string{Text: "capsule.txt", File: "capsule.bin"}[input.Kind]
 	}
 	if !validLabel(input.Title, 256) || !validLabel(input.Filename, 255) || strings.ContainsAny(input.Filename, `/\`) {
 		return Input{}, ErrInput

@@ -68,6 +68,24 @@ func TestArchiveRejectsInvalidMetadataBeforeEncryption(t *testing.T) {
 	}
 }
 
+func encryptDocument(t *testing.T, recipient age.Recipient, document string) *bytes.Buffer {
+	t.Helper()
+	var dst bytes.Buffer
+	w, err := age.Encrypt(&dst, recipient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var prefix [8]byte
+	binary.BigEndian.PutUint64(prefix[:], uint64(len(document)))
+	if _, err := w.Write(append(prefix[:], document...)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return &dst
+}
+
 func TestArchiveRejectsWrongKeysCorruptionAndMalformedDocuments(t *testing.T) {
 	identity, err := age.GenerateX25519Identity()
 	if err != nil {
@@ -94,23 +112,8 @@ func TestArchiveRejectsWrongKeysCorruptionAndMalformedDocuments(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, document := range []string{"bad", string(valid) + " {}", strings.Replace(string(valid), `"version":1`, `"version":2`, 1), strings.Replace(string(valid), `"version":1`, `"unexpected":true,"version":1`, 1)} {
-		var dst bytes.Buffer
-		w, err := age.Encrypt(&dst, identity.Recipient())
-		if err != nil {
-			t.Fatal(err)
-		}
-		var prefix [8]byte
-		binary.BigEndian.PutUint64(prefix[:], uint64(len(document)))
-		if _, err := w.Write(prefix[:]); err != nil {
-			t.Fatal(err)
-		}
-		if _, err = w.Write([]byte(document)); err != nil {
-			t.Fatal(err)
-		}
-		if err = w.Close(); err != nil {
-			t.Fatal(err)
-		}
-		if a, err := Open(context.Background(), &dst, identity, testLimits(t)); err == nil || len(a.Files) != 0 {
+		dst := encryptDocument(t, identity.Recipient(), document)
+		if a, err := Open(context.Background(), dst, identity, testLimits(t)); err == nil || len(a.Files) != 0 {
 			t.Fatal("invalid document exposes state")
 		}
 	}

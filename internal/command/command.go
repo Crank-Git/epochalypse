@@ -2,12 +2,14 @@ package command
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
 	"slices"
+	"strconv"
 	"syscall"
 
 	"github.com/Crank-Git/epochalypse/internal/service"
@@ -40,15 +42,19 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		case "status", "demo", "clean-demo":
 			return runFoundation(args, stdout, stderr)
 		case "server", "dns", "agent":
-			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-			defer stop()
-			if args[0] == "agent" && len(args) > 1 && slices.Contains([]string{"serve", "initialize"}, args[1]) {
-				return runAgentRuntime(ctx, args, stdout, stderr)
-			}
-			return runService(ctx, args, stderr)
+			return runRuntime(args, stdout, stderr)
 		}
 	}
 	return runHelp(args, stdout, stderr)
+}
+
+func runRuntime(args []string, stdout, stderr io.Writer) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if args[0] == "agent" && len(args) > 1 && slices.Contains([]string{"serve", "initialize"}, args[1]) {
+		return runAgentRuntime(ctx, args, stdout, stderr)
+	}
+	return runService(ctx, args, stderr)
 }
 
 func runHelp(args []string, stdout, stderr io.Writer) int {
@@ -58,7 +64,7 @@ func runHelp(args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
-	if _, err := fmt.Fprintln(stdout, "Usage: epochalypse <command> [flags]\n\nCommands:\n  backup      Encrypt or restore stopped main-service state\n  help        Show command help\n  owner       Create or recover the local owner\n  token       Create a scoped token with host access\n  window      Create or inspect signed windows offline\n  switch      Create, arm, or export a switch with owner-local tools\n  countdown   Create or inspect absolute events offline\n  capsule     Create or publish local capsule content\n  lab         Verify an explicit public DNSSEC anchor\n  server      Start the web server\n  dns         Start the local DNS scaffold\n  agent       Initialize or serve an agent; retain the local scaffold\n  readiness   Verify an operator deployment inventory\n  status      Verify a deployed commit\n  demo        Create synthetic fixtures\n  clean-demo  Remove the explicit demo namespace"); err != nil {
+	if _, err := fmt.Fprintln(stdout, "Usage: epochalypse <command> [flags]\n\nCommands:\n  backup      Encrypt or restore stopped main-service state\n  help        Show command help\n  owner       Create or recover the local owner\n  token       Create, list, or revoke scoped tokens with host access\n  window      Create or inspect signed windows offline\n  switch      Create, arm, or export a switch with owner-local tools\n  countdown   Create or inspect absolute events offline\n  capsule     Create or publish local capsule content\n  lab         Verify an explicit public DNSSEC anchor\n  server      Start the web server\n  dns         Start the local DNS scaffold\n  agent       Initialize or serve an agent; retain the local scaffold\n  readiness   Verify an operator deployment inventory\n  status      Verify a deployed commit\n  demo        Create synthetic fixtures\n  clean-demo  Remove the explicit demo namespace"); err != nil {
 		return 1
 	}
 	return 0
@@ -69,6 +75,19 @@ func envDefault(name, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+// uploadLimit lets the environment override the fallback, as it does for the other process settings.
+func uploadLimit(fallback int) (int, error) {
+	value, ok := os.LookupEnv("EPOCHALYPSE_MAX_UPLOAD_BYTES")
+	if !ok {
+		return fallback, nil
+	}
+	limit, err := strconv.Atoi(value)
+	if err != nil || limit < 1 {
+		return 0, errors.New("EPOCHALYPSE_MAX_UPLOAD_BYTES requires a positive whole number of bytes")
+	}
+	return limit, nil
 }
 
 func runService(ctx context.Context, args []string, stderr io.Writer) int {
@@ -123,7 +142,11 @@ func runService(ctx context.Context, args []string, stderr io.Writer) int {
 		config.PublicURL = settings.PublicURL
 	}
 	config.Resolvers = settings.Resolvers
-	config.CapsulePlaintextLimit = settings.CapsulePlaintextLimit
+	config.CapsulePlaintextLimit, err = uploadLimit(settings.CapsulePlaintextLimit)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
+		return 2
+	}
 	if err := service.Serve(ctx, config, func(service.Addresses) {}); err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1

@@ -8,9 +8,10 @@ import (
 )
 
 // ValidateSnapshot verifies capsule records and their private state in one read transaction.
-func (s *Store) validateSnapshot(tx *bolt.Tx) error {
-	if s == nil || tx == nil {
-		return errors.New("capsule snapshot validator requires a store and transaction")
+// It ignores the current upload limit, because that limit applies to new content only.
+func ValidateSnapshot(tx *bolt.Tx) error {
+	if tx == nil {
+		return errors.New("capsule snapshot validator requires a transaction")
 	}
 	records := tx.Bucket([]byte(installation.CapsulesBucket))
 	keys := tx.Bucket([]byte(installation.CapsuleKeysBucket))
@@ -23,7 +24,7 @@ func (s *Store) validateSnapshot(tx *bolt.Tx) error {
 	seen := make(map[string]struct{})
 	if err := records.ForEach(func(id, data []byte) error {
 		record, err := decodeRecord(string(id), data)
-		if err != nil || (s.plaintextLimit > 0 && record.PlaintextBytes > s.plaintextLimit) {
+		if err != nil {
 			return ErrIntegrity
 		}
 		key := keys.Get(id)
@@ -46,13 +47,4 @@ func (s *Store) validateSnapshot(tx *bolt.Tx) error {
 		}
 		return nil
 	})
-}
-
-// ValidateSnapshot verifies capsule state without opening or changing the database.
-func ValidateSnapshot(tx *bolt.Tx, plaintextLimit int) error {
-	if _, err := EncodedObjectLimit(plaintextLimit); err != nil {
-		return err
-	}
-	s := &Store{plaintextLimit: plaintextLimit}
-	return s.validateSnapshot(tx)
 }

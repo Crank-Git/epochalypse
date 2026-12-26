@@ -31,7 +31,7 @@ class SwitchArmExecutableTests(unittest.TestCase):
             commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, timeout=10).strip()
             flags = f"-X github.com/Crank-Git/epochalypse/internal/version.Commit={commit}"
             subprocess.run(["go", "build", "-cover", f"-coverpkg={coverpkg}", "-ldflags", flags, "-o", str(executable), "./cmd/epochalypse"], env=env, check=True, timeout=120)
-            subprocess.run(["go", "test", "-c", "-coverpkg=" + coverpkg, "-ldflags", flags, "-o", str(fixture), "./internal/command"], env=env, check=True, timeout=120)
+            subprocess.run(["go", "test", "-c", "-tags=e2e", "-coverpkg=" + coverpkg, "-ldflags", flags, "-o", str(fixture), "./internal/command"], env=env, check=True, timeout=120)
             subprocess.run(["go", "test", "-c", "-coverpkg=" + coverpkg, "-o", str(clock_fixture), "./internal/agent"], env=env, check=True, timeout=120)
             result = subprocess.run([
                 "docker", "run", "--rm", "--init", "--network", "none",
@@ -47,11 +47,14 @@ class SwitchArmExecutableTests(unittest.TestCase):
             Path(".test-artifacts/switch-outage.log").write_text(result.stdout + result.stderr)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertNotIn("--- SKIP:", result.stdout)
+            for name in ("CLIArmsSwitchWithThreeDurableTLSAgents", "CLIStatusChecksPinnedInventory", "SwitchOutageRecoversAfterMainAndEachAgentStop"):
+                self.assertIn(f"--- PASS: Test{name} ", result.stdout)
             for index in range(3):
                 self.assertIn(f"--- PASS: TestSwitchOutageRecoversAfterMainAndEachAgentStop/agent-{index}", result.stdout)
             self.assertEqual(sources_before, source_hashes(), "outage drill changes repository source")
             evidence = {
                 "commit": commit,
+                "modified": bool(subprocess.check_output(["git", "status", "--porcelain"], text=True, timeout=10).strip()),
                 "go": subprocess.check_output(["go", "version"], text=True, timeout=10).strip(),
                 "docker": subprocess.check_output(["docker", "version", "--format", "{{.Server.Version}}"], text=True, timeout=10).strip(),
                 "architecture": architecture,

@@ -37,7 +37,7 @@ def run(args):
             event = None
         if (
             not isinstance(event, dict)
-            or event.get("Action") not in ("start", "run", "pause", "cont", "pass", "bench", "fail", "output", "skip")
+            or event.get("Action") not in ("start", "run", "pause", "cont", "pass", "bench", "fail", "output", "skip", "build-output", "build-fail")
             or any(not isinstance(event.get(field, ""), str) for field in ("Action", "Test", "Output"))
         ):
             print(f"Go tests: malformed event at line {number}. Inspect the output from go test -json. Require a documented Action and optional Test and Output strings.", file=sys.stderr)

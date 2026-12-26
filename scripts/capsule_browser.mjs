@@ -43,12 +43,14 @@ export async function checkCapsules(call, evaluate, waitFor, origin, prepared) {
     document.querySelector('#mode').value = 'tlock';
     document.querySelector('#kind').value = 'text';
     document.querySelector('#kind').dispatchEvent(new Event('change'));
-    document.querySelector('#content').value = 'local synthetic text';
+    document.querySelector('#content').value = 'local\\nsynthetic\\ntext';
     document.querySelector('#create').click();
   }`);
   await waitFor("document.querySelector('#capsule-status').textContent.includes('Private draft saved')");
   const timed = await evaluate("JSON.parse(document.querySelector('#metadata').textContent)");
   assert.equal(timed.mode, 'tlock');
+  assert.equal(timed.plaintext_bytes, 20, 'The form preserves line endings');
+  assert.equal(timed.filename, 'capsule.txt');
   assert.ok(Date.parse(timed.effective_release_at) >= Date.parse(timed.requested_release_at));
   assert.ok(Date.parse(timed.effective_release_at) - Date.parse(timed.requested_release_at) < 3000);
   assert.equal(await keyStatus(timed.id), 404);
@@ -61,6 +63,14 @@ export async function checkCapsules(call, evaluate, waitFor, origin, prepared) {
   assert.equal(retained.record.mode, 'tlock');
   assert.equal(Object.hasOwn(retained, 'released_key'), false);
   assert.ok(retained.record.timelock);
+  await call('Page.navigate', {url: origin + '/owner/capsules'});
+  await waitFor("document.querySelector('#capsule-fields')?.disabled === false");
+  assert.equal(await evaluate("document.querySelector('#draft').hidden"), true);
+  assert.equal(await evaluate("document.querySelectorAll('#capsule-list li').length"), 3, 'A reload lists each retained capsule');
+  assert.equal(await evaluate("document.querySelector('#capsule-list script') === null"), true);
+  await evaluate(`document.querySelector('[data-open="${timed.id}"]').click()`);
+  await waitFor("document.querySelector('#capsule-status').textContent.includes('Published capsule selected')");
+  assert.equal(await evaluate("document.querySelector('#publish').disabled"), true);
   await evaluate("document.querySelector('#delete-confirm').value = 'yes'; document.querySelector('#delete').click()");
   await waitFor("document.querySelector('#capsule-status').textContent.includes('exact capsule identifier')");
   assert.equal(await keyStatus(timed.id), 425);
@@ -71,6 +81,7 @@ export async function checkCapsules(call, evaluate, waitFor, origin, prepared) {
   await evaluate(`document.querySelector('#delete-confirm').value = '${timed.id}'; document.querySelector('#delete').click()`);
   await waitFor("document.querySelector('#capsule-status').textContent.includes('Local content deleted')");
   assert.equal(await evaluate("document.querySelector('#draft').hidden"), true);
+  assert.equal(await evaluate(`document.querySelector('[data-id="${timed.id}"]') === null`), true);
   assert.equal(await keyStatus(timed.id), 404);
   assert.equal(retained.record.id, timed.id);
   const imported = await evaluate(`(async () => {

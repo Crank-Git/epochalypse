@@ -1,6 +1,8 @@
 version: "2"
 run:
   timeout: 5m
+  build-tags:
+    - e2e
 linters:
   default: none
   enable:
@@ -13,7 +15,7 @@ linters:
     - revive
   settings:
     gocyclo:
-      min-complexity: 16
+      min-complexity: 15
     revive:
       rules:
         - name: max-control-nesting

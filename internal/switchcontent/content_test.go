@@ -80,6 +80,22 @@ func TestPrepareRejectsDuplicateRecipients(t *testing.T) {
 	}
 }
 
+func TestPrepareErrorOmitsASecretKeyInTheRecipientField(t *testing.T) {
+	recipients, identities := testRecipients(t)
+	secret := identities[1].String()
+	recipients[1] = secret
+	_, err := Prepare(bytes.NewReader([]byte("content")), recipients)
+	if err == nil {
+		t.Fatal("a secret key passes as a recipient")
+	}
+	if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), "SECRET") {
+		t.Fatal("the error exposes the secret key")
+	}
+	if !strings.Contains(err.Error(), "recipient 1") {
+		t.Fatalf("the error omits the recipient position: %v", err)
+	}
+}
+
 func TestPrepareRejectsNonCanonicalRecipient(t *testing.T) {
 	recipients, _ := testRecipients(t)
 	recipients[0] = strings.ToUpper(recipients[0])

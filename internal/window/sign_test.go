@@ -115,6 +115,22 @@ func testConcurrentSignatures(t *testing.T, s *Signer) {
 	}
 }
 
+func joinedTXT(t *testing.T, chunks []string) string {
+	t.Helper()
+	if len(chunks) != 3 {
+		t.Fatalf("TXT chunks = %q", chunks)
+	}
+	var decoded strings.Builder
+	for _, chunk := range chunks {
+		raw := decodeTXT(t, chunk)
+		decoded.WriteString(raw)
+		if len(raw) > 255 {
+			t.Fatal("TXT exceeds the wire limit")
+		}
+	}
+	return decoded.String()
+}
+
 func TestSignerPreservesExplicitWindow(t *testing.T) {
 	s := testSigner(t)
 	in := validInput()
@@ -127,18 +143,7 @@ func TestSignerPreservesExplicitWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var decoded strings.Builder
-	if len(txt.Txt) != 3 {
-		t.Fatalf("TXT chunks = %q", txt.Txt)
-	}
-	for _, chunk := range txt.Txt {
-		raw := decodeTXT(t, chunk)
-		decoded.WriteString(raw)
-		if len(raw) > 255 {
-			t.Fatal("TXT exceeds the wire limit")
-		}
-	}
-	if decoded.String() != in.Content {
+	if joinedTXT(t, txt.Txt) != in.Content {
 		t.Fatal("TXT changes the public content")
 	}
 	if int64(sig.Inception) != w.Inception.Unix() || int64(sig.Expiration) != w.Expiration.Unix() {

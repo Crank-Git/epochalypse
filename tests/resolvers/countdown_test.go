@@ -5,6 +5,7 @@ package resolvers_test
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -97,7 +98,31 @@ func TestCountdownResolversValidateLoweredTTL(t *testing.T) {
 			if label == "capped" && txt.Hdr.TTL >= authoritative.Hdr.TTL {
 				t.Fatal("resolver omits its signature expiration or TTL cap")
 			}
+			assertCountdownDenial(t, target.Address, record)
 			t.Logf("%s %s authoritative=%d recursive=%d original=%d event=%s", kind, label, authoritative.Hdr.TTL, txt.Hdr.TTL, sig.OrigTTL, record.EventAt.Format(time.RFC3339))
+		}
+	}
+}
+
+// assertCountdownDenial requires each resolver to validate the synthesized RFC 4470 denial.
+func assertCountdownDenial(t *testing.T, address string, record countdown.Record) {
+	t.Helper()
+	for name, rcode := range map[string]uint16{
+		"c" + strings.Repeat("0", 32) + ".windows.example.": dns.RcodeNameError,
+		"cmissing.windows.example.":                         dns.RcodeNameError,
+		"c.child." + record.Name:                            dns.RcodeNameError,
+		record.Name:                                         dns.RcodeSuccess,
+	} {
+		request := dns.NewMsg(name, dns.TypeAAAA)
+		request.Security = true
+		// The lab publishes only UDP, and a signed denial exceeds the 512-octet default.
+		request.UDPSize = 1232
+		reply, _, err := authority.Query(context.Background(), address, request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reply.Rcode != rcode || len(reply.Answer) != 0 || !reply.AuthenticatedData {
+			t.Fatalf("resolver rejects the denial of %s: %s", name, reply)
 		}
 	}
 }

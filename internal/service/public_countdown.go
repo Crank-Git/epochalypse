@@ -19,7 +19,7 @@ func (api *countdownAPI) publicControls(mux *http.ServeMux, lab bool) {
 				countdownError(w, 405, "method_not_allowed", "Use GET.")
 				return
 			}
-			api.serve(w, r)
+			api.servePublic(w, r)
 		})))
 	}
 	for _, asset := range []struct{ path, media, body string }{

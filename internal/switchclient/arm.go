@@ -24,6 +24,9 @@ type Plan struct {
 	Ciphertext                        []byte
 }
 
+// ErrArmUncertain reports that this run did not collect three durable arm receipts.
+var ErrArmUncertain = errors.New("arm remains uncertain; disclosure and recovery availability can differ")
+
 // ArmResult records each response without treating a missing response as rejection.
 type ArmResult struct {
 	Confirmed       bool
@@ -82,7 +85,7 @@ func PrepareAndArmWithIntent(ctx context.Context, p Plan, key ed25519.PrivateKey
 		return r, err
 	}
 	if !switchwire.Confirm(frame.State, orderedReceipts(enrollment, r.Armed), enrollment, switchwire.PhaseArmed) {
-		return r, errors.New("arm remains uncertain; disclosure and recovery availability can differ")
+		return r, ErrArmUncertain
 	}
 	r.Confirmed = true
 	return r, nil
@@ -115,7 +118,7 @@ func (r *ArmResult) collect(ctx context.Context, enrollment switchwire.AdmittedE
 		}
 		e, err := call(a)
 		if err != nil {
-			r.Errors[a.ID] = "agent response unavailable"
+			r.Errors[a.ID] = err.Error()
 			continue
 		}
 		if armed {

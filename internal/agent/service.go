@@ -68,7 +68,7 @@ func OpenService(config ServiceConfig) (*Service, error) {
 	if state.PossibleDisclosure {
 		return &Service{journal: journal, transitions: transitions, synthetic: config.LabOnlySyntheticClock || config.Authority.LabOnlySyntheticStorage}, nil
 	}
-	if _, err := clock(); err != nil {
+	if _, err := transitions.readClock(); err != nil {
 		err = errors.Join(err, latchStartupClockFailure(transitions, journal))
 		_ = journal.Close()
 		return nil, fmt.Errorf("assess agent startup clock: %w", err)

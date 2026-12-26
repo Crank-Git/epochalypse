@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -238,5 +239,37 @@ func TestTokenRejectsInvalidStateAndClosedStore(t *testing.T) {
 	}
 	if err := s.RevokeToken(grant.ID); err == nil {
 		t.Fatal("closed store revokes token")
+	}
+}
+
+func TestTokenListIdentifiesATokenForRevocation(t *testing.T) {
+	s := sessionStore(t)
+	now := time.Now()
+	leaked, err := s.CreateToken(TokenRequest{Name: "automation", Scopes: []string{"read"}, ExpiresAt: now.Add(time.Hour)}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateToken(TokenRequest{Name: "retained", Scopes: []string{"switch:checkin"}, ExpiresAt: now.Add(time.Hour)}, now); err != nil {
+		t.Fatal(err)
+	}
+	tokens, err := s.Tokens()
+	if err != nil || len(tokens) != 2 {
+		t.Fatalf("token list: %v %v", tokens, err)
+	}
+	index := slices.IndexFunc(tokens, func(token Token) bool { return token.Name == "automation" })
+	if index < 0 {
+		t.Fatalf("token list omits the leaked token: %v", tokens)
+	}
+	if token := tokens[index]; token.ID != leaked.ID || len(token.Scopes) != 1 || !token.ExpiresAt.Equal(now.Add(time.Hour)) || token.CreatedAt.IsZero() {
+		t.Fatalf("token metadata: %+v", token)
+	}
+	if err := s.RevokeToken(tokens[index].ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AuthenticateToken(leaked.Token, "read", now); !errors.Is(err, ErrCredentials) {
+		t.Fatal("a listed token survives revocation")
+	}
+	if tokens, err = s.Tokens(); err != nil || len(tokens) != 1 || tokens[0].Name != "retained" {
+		t.Fatalf("list after revocation: %v %v", tokens, err)
 	}
 }

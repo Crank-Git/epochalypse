@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/Crank-Git/epochalypse/internal/runtimeinfo"
@@ -27,6 +28,10 @@ func TestProbePinsIdentityAndWithholdsReadinessOnFailure(t *testing.T) {
 			}
 			if report.Ready != (mode == "healthy") || report.ProductionReady || report.PhysicalIndependenceVerified || len(report.Services) != 4 {
 				t.Fatalf("%s: %+v", mode, report)
+			}
+			cause := map[string]string{"identity": "runtime identity mismatch", "pin": "agent TLS key does not match pin", "oversize": "invalid metadata response", "redirect": "metadata redirect refused"}[mode]
+			if found := report.Services[0].Error + report.Services[1].Error; !strings.Contains(found, cause) {
+				t.Fatalf("%s hides its cause: %q", mode, found)
 			}
 		})
 	}

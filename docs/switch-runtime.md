@@ -52,6 +52,10 @@ Directory separation alone does not prove independent storage or failure domains
 The record contains exact accepted bytes, enrollment, ciphertext, manifest, encrypted share, receipt, and release envelope.
 The runtime also retains the original signed prepare request after arm.
 This request binds the retained share to the original owner intent during retries.
+Record version 2 omits the ciphertext when it equals the ciphertext of the previous record.
+Replay supplies the inherited ciphertext. The hash chain still authenticates the omission.
+Version 1 records remain readable. An older binary cannot open a journal that contains a version 2 record.
+Do not install an older binary on an agent after its first check-in with record version 2.
 The journal persists the body before the final commit marker.
 It persists the committed marker before it updates and syncs the checkpoint.
 The caller receives the committed result after that order completes.
@@ -64,6 +68,11 @@ Other filesystems and platforms fail closed for this claim.
 `MaxJournalBytes` defaults to 256 MiB. Its supported maximum is 1 GiB.
 `MaxJournalRecords` defaults to 4096. Its supported maximum is 65536.
 These limits bound the complete replay and authentic-prefix checks.
+A full journal refuses each later check-in, so the limits also bound the number of check-ins for one switch.
+An armed agent reports a lower bound for that number in its readiness report and in each accepted response.
+The response header is `X-Epochalypse-Remaining-Checkins`.
+A request without remaining capacity returns HTTP 507.
+Raise the limits in the `authority` object and restart the agent, or prepare a replacement switch.
 Admission preserves two maximum-sized records for the release and unsafe-clock latches.
 An intent also reserves its receipt record before the accepted deadline changes.
 The transition adapter preserves record space for receipts and the release envelope.
@@ -105,13 +114,23 @@ The transition adapter must authenticate that material and enforce one immutable
 It must validate freshness before a new clock assessment and before any receipt or share.
 The journal does not provide protocol semantics.
 The transition adapter supplies prepare, arm, and signed check-in endpoints.
-The release scheduler and public recovery endpoints use the same serialized authority transition as check-in.
+The release scheduler uses the same serialized authority transition as check-in.
+The public recovery endpoints read committed state. They make no release decision and take no clock sample.
 
 `POST /agent/v1/switches/{id}/checkins` uses the existing signed envelope and HTTPS identity pins.
 The agent verifies the enrolled owner, immutable content, increasing sequence, and nondecreasing signed deadline.
 An exact retry preserves the accepted request and receipt bytes.
 One fresh clock assessment checks both the prior release boundary and the proposed release boundary.
+The public manifest contains the accepted request, so any client can send an exact retry.
+If a receipt exists, an exact retry can reuse a clock sample that is less than five seconds old.
+That reuse changes no deadline. An older sample requires a fresh assessment.
+Arm and check-in requests have a 64 KiB body limit. They need no request slot before the agent verifies the owner signature.
+Preparation, public manifests, public ciphertext, and retries each use separate slots.
+Anonymous requests therefore cannot consume the capacity that a new check-in needs.
 Arrival time never extends either signed deadline.
+A clock rejection returns HTTP 503. A rejected transition returns HTTP 409.
+The response body names a safe reason. The agent writes the complete cause to stderr for each rejected request.
+Unauthenticated requests and retries share a limit of one stderr line each second.
 The agent persists accepted intent before it signs and persists a receipt.
 Restart validates renewed material against the retained original prepare request and the complete authority journal.
 Possible disclosure and unsafe clocks prevent renewal.
@@ -140,9 +159,11 @@ epochalypse switch recover --bundle recovery.json \
 ```
 
 The recovery command uses public keys and public data only.
+It reads the ciphertext from the retained bundle. A slow connection therefore downloads only small manifests.
 It queries the three enrolled HTTPS endpoints concurrently with pinned TLS identities.
 Each request has a five-second timeout. The complete attempt has a twenty-second timeout.
-The client bounds manifests to 64 KiB and ciphertext to 11 MiB per agent.
+The client bounds each manifest to 64 KiB. A failed attempt names the reason for each agent.
+The public ciphertext route remains available to other clients.
 It verifies enrollment, accepted owner intent, release signatures, distinct agent identities, and content bindings.
 It reconstructs the key from two shares through the adopted content package.
 It verifies authenticated ciphertext before stdout receives plaintext.
@@ -159,6 +180,7 @@ These software tests establish no actual-host timing or production acceptance.
 
 `switchclient.InitializeRenewal` retains the exact arm request and three matching durable receipts.
 The CLI calls it after confirmed arm. Its journal directory is `<bundle>.checkins`.
+Receipts from separate runs of the same arm command count together.
 The directory contains canonical signed envelopes. It contains no second protocol encoding.
 Each sequence has one immutable `<sequence>.request` file.
 Each received agent receipt has one immutable `<sequence>.<agent-id>.receipt` file.
@@ -172,8 +194,20 @@ The client synchronizes the exact request and its directory before any agent req
 Before a successor, it synchronizes the preceding confirmed request and every receipt again.
 This order handles visible bytes after a failed file or directory synchronization.
 
+Before a new signature, the client compares its clock with the HTTPS `Date` header of each agent.
+It refuses the check-in when two agents report a time more than two seconds behind the local clock.
+It also refuses the check-in when fewer than two agents answer. A refusal signs and retains nothing.
+This check prevents an early signature that every agent rejects until its issue time. It supplies no release authority.
+
+The client writes each file under a temporary name and synchronizes it before publication.
+Remove a leftover `.epochalypse-intent-*` file only while no client command runs.
+An earlier version could leave an incomplete file after an interruption. The error names that file.
+Compare it with a complete copy before removal. A missing request file can permit two different requests for one sequence.
+
 An incomplete renewal retains the original signed bytes after process restart.
 A retry preserves its sequence, deadline, and proposed release boundary.
+After three receipts confirm the retained request, the same command signs and sends a fresh check-in.
+The result therefore describes the current time instead of the older deadline.
 The client validates each receipt against the enrolled agent and identical signed state.
 Only three matching durable receipts confirm renewal.
 Missing or invalid responses preserve an uncertain outcome.
@@ -196,6 +230,9 @@ epochalypse switch status --plan private-plan.json --owner-key owner.key \
 
 The JSON reports `confirmed`, `b0`, `bmax`, `deadline`, `grace_seconds`, and `allowance_assumptions`.
 The `agents` array reports each agent's durable receipt or uncertain response independently.
+An uncertain agent includes `error` with its cause. An agent that reports its capacity includes `remaining_checkins`.
+The command writes one stderr line for each failed agent.
+It also writes a line when an agent has capacity for fewer than 100 check-ins.
 B0 remains the earliest possible disclosure boundary after receipt loss.
 Bmax includes the retained signed intent even when its receipts remain incomplete.
 The allowance assumptions distinguish the candidate E from actual-host acceptance.
@@ -217,13 +254,14 @@ It uses the candidate profile from ADR 0013:
 The assessment records the implementation, provenance, reference correctness evidence, source independence evidence, and leap policy.
 The caller supplies elapsed readings from the same validated epoch.
 The maximum assessment age at capture is 60 seconds.
+This limit applies to the assessment. The chrony adapter applies a separate limit to source samples.
 The maximum capture delay is 250 milliseconds.
 Base uncertainty must not exceed 500 milliseconds.
 Residual rate uncertainty must not exceed 100 parts per million.
 The adapter also accounts for integer quantization within the two-second ceiling.
 
 The resulting lower bound is the sampled UTC second minus two seconds.
-Use that result for this decision only.
+Use that result for this decision only, except for the exact retry described above.
 An elapsed duration never projects release authority into a later decision.
 
 Validate durable authority and irreversible latches before the clock assessment.
@@ -261,9 +299,13 @@ epochalypse agent serve --config private-agent.json \
 ```
 
 The configuration must be a stable mode-0600 regular file.
-Its JSON fields are `authority`, `agent_id`, `owner_key`, `certificate`, `certificate_signature`, `signing_key`, and `age_identity`.
+Its JSON fields are `authority`, `agent_id`, `owner_key`, `certificate`, `certificate_signature`, `signing_key_file`, and `age_identity_file`.
+The last two fields name mode-0600 regular files. The configuration contains no private key.
+`signing_key_file` contains the 64-byte Ed25519 private key as base64 text.
+`age_identity_file` contains exactly one X25519 identity. A file from `age-keygen` has this format.
+The earlier inline fields `signing_key` and `age_identity` are not valid. Move each value to its own file before an upgrade.
 Byte slices use JSON base64 strings.
-The `authority` object uses `agent.Config` fields: `Directory`, `CheckpointDirectory`, `ExpectedVolumeID`, and optional `MaxRecordBytes`.
+The `authority` object uses `agent.Config` fields: `Directory`, `CheckpointDirectory`, `ExpectedVolumeID`, and optional `MaxRecordBytes`, `MaxJournalBytes`, and `MaxJournalRecords`.
 The operator supplies the enrolled owner key, signed certificate, local Ed25519 key, and enrolled age identity.
 The TLS private key must also use an owner-only regular file.
 The service requires TLS 1.3 for these interfaces:
@@ -286,6 +328,10 @@ Each read obtains a fresh assessment and brackets acquisition with Linux capture
 The adapter rejects an epoch change, stale evidence, excessive acquisition delay, or an unresolved leap state.
 It adds the tracking error bound to the independent reference uncertainty before the 500-millisecond check.
 It requires the pinned selected source, reachable source samples, and a fresh reference measurement.
+It accepts a pinned source that chrony does not combine (state `-`). Only the selected source (state `*`) supplies the reference.
+The permitted age of a sample is four polling intervals, or 60 seconds when that is longer.
+The default chrony maximum poll of 10 therefore permits 4096 seconds. A longer polling interval fails the check.
+The reported root dispersion grows with the age of the measurement, and the 500-millisecond check includes it.
 `ServiceConfig.VerifiedClock` accepts this typed adapter instead of the explicit lab clock.
 The optional `clock_profile` configuration selects this path without the lab flag.
 The runtime requires exactly one clock mode.
@@ -394,6 +440,8 @@ Only three matching durable receipts produce `state = "armed"` and exit code zer
 Repeat the same arm command with the same private plan and bundle path after an uncertain outcome.
 The retry preserves the exact request and all previously retained receipts.
 A failed update after transmission reports uncertainty.
+The command writes one stderr line for each agent that fails.
+`EPOCHALYPSE_MAX_OBJECTS` and `EPOCHALYPSE_QUOTA_BYTES`, or `--max-objects` and `--quota-bytes`, set the same limits as the main server.
 
 The main `switches-v1` bucket retains the version-one configuration and optional `arm` evidence.
 The evidence contains the public owner key, signed enrollment, exact signed arm request, and available armed receipts.
@@ -458,7 +506,9 @@ An incomplete response reports uncertainty and retains each response.
 Partial arm can disclose content while too few armed agents prevent recovery.
 
 `HTTPSReplica` requires operator-pinned endpoint public-key hashes and normal TLS certificate validation.
-It enforces TLS 1.3, a five-second timeout, a bounded response, and no redirects.
+It enforces TLS 1.3, a bounded response, and no redirects.
+A prepare request has a 30-second timeout, because it carries the ciphertext. Each other request has a five-second timeout.
+Each connection and TLS handshake has a five-second limit.
 Agent signatures still provide protocol authentication.
 The private owner key never enters the agent request or bundle.
 The owner-local CLI records public evidence in the main draft as described above.

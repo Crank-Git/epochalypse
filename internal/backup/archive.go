@@ -292,23 +292,32 @@ func (a Archive) manifest(limits Limits) ([]byte, error) {
 	if len(data) > maxManifestBytes || int64(len(data))+8 > limits.MaxBytes {
 		return nil, errors.New("backup manifest exceeds the byte limit")
 	}
-	remaining := limits.MaxBytes - int64(len(data)) - 8
+	if err := a.validateFileList(limits.MaxBytes - int64(len(data)) - 8); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+func (a Archive) validateFileList(remaining int64) error {
 	seen := make(map[string]bool, len(paths))
 	for _, file := range a.Files {
 		if !slices.Contains(paths, file.Path) || seen[file.Path] {
-			return nil, errors.New("backup contains an unexpected or duplicate path")
+			return errors.New("backup contains an unexpected or duplicate path")
 		}
 		seen[file.Path] = true
 		if file.UID < 0 || file.GID < 0 || file.Size < 1 || file.Size > remaining {
-			return nil, errors.New("backup contains invalid file metadata or exceeds the byte limit")
+			return errors.New("backup contains invalid file metadata or exceeds the byte limit")
 		}
 		remaining -= file.Size
 		digest, err := hex.DecodeString(file.SHA256)
 		if err != nil || len(digest) != sha256.Size {
-			return nil, errors.New("backup requires a SHA256 file digest")
+			return errors.New("backup requires a SHA256 file digest")
 		}
 	}
-	return data, nil
+	if !completePaths(seen) {
+		return errors.New("backup requires every main-service file")
+	}
+	return nil
 }
 
 func (a Archive) validateMetadata() error {
@@ -321,10 +330,23 @@ func (a Archive) validateMetadata() error {
 	if _, err := hex.DecodeString(a.Commit); err != nil {
 		return errors.New("backup requires a hexadecimal source commit")
 	}
-	if len(a.Files) != len(paths) {
-		return errors.New("backup requires every main-service file")
-	}
 	return nil
+}
+
+// keyPairs lists the only optional files. An installation has one pair for each configured zone.
+var keyPairs = [][2]string{{"keys/window.private", "keys/window.key"}, {"keys/countdown.private", "keys/countdown.key"}}
+
+func optionalPath(path string) bool {
+	return slices.ContainsFunc(keyPairs, func(pair [2]string) bool { return path == pair[0] || path == pair[1] })
+}
+
+func completePaths(seen map[string]bool) bool {
+	for _, path := range paths {
+		if !seen[path] && !optionalPath(path) {
+			return false
+		}
+	}
+	return !slices.ContainsFunc(keyPairs, func(pair [2]string) bool { return seen[pair[0]] != seen[pair[1]] })
 }
 
 type contextReader struct {

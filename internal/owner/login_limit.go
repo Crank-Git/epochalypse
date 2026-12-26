@@ -34,16 +34,22 @@ func (f *loginFailures) add(now time.Time) {
 	}
 }
 
+// loginLimiter limits each source separately.
+// A limit shared by all sources lets any remote peer lock out the owner.
 type loginLimiter struct {
-	mu       sync.Mutex
-	latest   time.Time
-	identity loginFailures
-	sources  map[string]loginFailures
+	mu      sync.Mutex
+	latest  time.Time
+	sources map[string]loginFailures
 }
 
 func peerSource(remote string) string {
 	if peer, err := netip.ParseAddrPort(remote); err == nil {
-		return peer.Addr().Unmap().String()
+		address := peer.Addr().Unmap()
+		if address.Is4() {
+			return address.String()
+		}
+		// One IPv6 host usually controls a complete /64 prefix.
+		return netip.PrefixFrom(address.WithZone(""), 64).Masked().String()
 	}
 	// Unknown peers share one limit instead of accepting attacker-controlled keys.
 	return "unknown"
@@ -60,10 +66,6 @@ func (l *loginLimiter) attempt(source string, now func() time.Time, authenticate
 		current = l.latest
 	}
 	l.latest = current
-	l.identity.expire(current)
-	if current.Before(l.identity.until) {
-		return "", errLoginLimited
-	}
 	if l.sources == nil {
 		l.sources = make(map[string]loginFailures)
 	}
@@ -73,16 +75,30 @@ func (l *loginLimiter) attempt(source string, now func() time.Time, authenticate
 			delete(l.sources, key)
 		}
 	}
-	failures, exists := l.sources[source]
-	if current.Before(failures.until) || (!exists && len(l.sources) >= maxLoginSources) {
+	failures := l.sources[source]
+	if current.Before(failures.until) {
 		return "", errLoginLimited
 	}
 	// Session validation uses wall time, so the limiter must not give sessions a future timestamp.
 	token, err := authenticate(authenticationTime)
 	if errors.Is(err, ErrCredentials) {
-		l.identity.add(current)
 		failures.add(current)
-		l.sources[source] = failures
+		l.retain(source, failures)
 	}
 	return token, err
+}
+
+// retain replaces the oldest entry at capacity, because a rejection would lock out the owner.
+func (l *loginLimiter) retain(source string, failures loginFailures) {
+	if _, exists := l.sources[source]; !exists && len(l.sources) >= maxLoginSources {
+		var oldest string
+		var start time.Time
+		for key, entry := range l.sources {
+			if oldest == "" || entry.start.Before(start) {
+				oldest, start = key, entry.start
+			}
+		}
+		delete(l.sources, oldest)
+	}
+	l.sources[source] = failures
 }

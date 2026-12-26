@@ -114,12 +114,14 @@ Callers must pass an explicit content limit. A changed upload limit does not cha
 
 `RecoveryBundle.Open(ctx, source, now)` authenticates the complete JWE object before it returns plaintext.
 Tlock recovery verifies the pinned beacon and authenticates the complete key wrapper first.
+The main service retains each verified beacon signature in memory, so a later relay failure does not affect that round.
+A restart clears these signatures. The next recovery requests the signature again.
 Recovery uses the stored content size rather than a current upload setting.
 It requires no store access after bundle creation.
 Before the effective release time, encrypted modes return `ErrTooEarly` without a beacon request.
 Missing recovery material returns `ErrUnavailable`. Invalid content or recovery material returns `ErrIntegrity`.
 Every failure returns no plaintext. Cancellation also returns no plaintext.
-HTTP consumers must retain the four shared capsule slots and a bounded request context.
+HTTP consumers must retain the separate owner and public capsule slots and a bounded request context.
 
 [ADR 0010](adr/0010-tlock-preparation-proof.md) records the preparation digest and its trust boundary.
 
@@ -149,6 +151,7 @@ Part headers exclude transfer encodings and unknown header names. Duplicate or u
 The complete upload allowance is the plaintext limit plus 65536 bytes for multipart structure and metadata.
 The parser also checks each field's own bound. It bounds unknown-length bodies and trailing multipart data before preparation starts.
 Configure the plaintext allowance through `capsule_plaintext_limit` in the version 1 local JSON configuration.
+`EPOCHALYPSE_MAX_UPLOAD_BYTES` overrides that value. It also supplies the default for the CLI `--plaintext-limit` flag.
 An absent or zero configuration value selects the 10 MiB default. Invalid or overflowing limits prevent startup.
 
 Publication accepts an empty body or one empty JSON object, with at most 1024 bytes.
@@ -158,8 +161,9 @@ The public key response contains `version`, `id`, and a 43-character unpadded ba
 It returns no key after an integrity, availability, or release error.
 All responses retain the shared error shape, request identifier, `no-store` cache policy, and response safeguards.
 
-The service shares four work slots across capsule preparation, metadata, publication, and key authentication.
-If all slots are busy, a request returns 429 with `Retry-After: 1` before it reads content or authenticates an object.
+The service shares four work slots across capsule preparation, metadata, and publication for the owner.
+Public pages, downloads, bundles, and keys use four separate slots, so anonymous requests cannot block the owner.
+If all slots of a group are busy, a request returns 429 with `Retry-After: 1` before it reads content or authenticates an object.
 Each admitted request has a ten-second body deadline and work context. Its response deadline permits five more seconds.
 The process also bounds request headers, body reads, and response writes.
 Cancellation before preparation retains no draft. A mutation that already commits remains durable after a client disconnects.
@@ -187,7 +191,7 @@ After that time, a missing key or beacon shows delayed availability. Failed auth
 The page offers a plaintext download only after complete authentication succeeds.
 The download route authenticates the complete content again before it writes any plaintext.
 
-All three public routes use the shared four work slots, request deadlines, TLS rules, and response safeguards.
+All three public routes use the four public work slots, request deadlines, TLS rules, and response safeguards.
 They read retained state without mutations or quota admission.
 The attachment route returns `application/octet-stream`, `Content-Disposition: attachment`, and a sandbox content policy.
 The page escapes content and titles. Opaque files have no preview.
@@ -245,7 +249,7 @@ The command still returns manifest JSON on standard output.
 
 Upload the exact file bytes to `POST /api/v1/capsules/prepared` with `Content-Type: application/json`.
 The route requires owner authorization or the exact `capsule:write` bearer scope.
-Owner sessions also require the existing CSRF proof. TLS, four shared work slots, and request deadlines apply.
+Owner sessions also require the existing CSRF proof. TLS, the four owner work slots, and request deadlines apply.
 The response is 201 with manifest metadata and a `Location` header.
 Publish the imported draft through the existing publication route.
 

@@ -10,8 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"net"
 	"net/http"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,6 +28,35 @@ type HTTPSReplica struct {
 	Roots *x509.CertPool
 	// Instrumented functional tests need a separate budget from production latency.
 	requestTimeout time.Duration
+	remaining      map[string]uint64
+}
+
+const (
+	defaultRequestTimeout = 5 * time.Second
+	// An agent permits this duration for a request with complete encrypted content.
+	contentRequestTimeout = 30 * time.Second
+	connectTimeout        = 5 * time.Second
+	maxErrorBody          = 256
+)
+
+// RemainingCheckins returns the journal capacity from the latest accepted request to one agent.
+// Use one transport for sequential owner requests only.
+func (h *HTTPSReplica) RemainingCheckins(id string) (uint64, bool) {
+	remaining, ok := h.remaining[id]
+	return remaining, ok
+}
+
+// AgentIDs returns each agent that reports a journal capacity, in lexical order.
+func (h *HTTPSReplica) AgentIDs() []string { return slices.Sorted(maps.Keys(h.remaining)) }
+
+func (h *HTTPSReplica) timeout(operation string) time.Duration {
+	if h.requestTimeout > 0 && h.requestTimeout <= contentRequestTimeout {
+		return h.requestTimeout
+	}
+	if operation == "prepare" {
+		return contentRequestTimeout
+	}
+	return defaultRequestTimeout
 }
 
 type replicaRequest struct {
@@ -67,11 +100,7 @@ func (h *HTTPSReplica) call(ctx context.Context, a switchwire.Agent, operation s
 		return switchwire.Envelope{}, err
 	}
 	defer transport.CloseIdleConnections()
-	timeout := h.requestTimeout
-	if timeout <= 0 || timeout > 30*time.Second {
-		timeout = 5 * time.Second
-	}
-	client := &http.Client{Transport: transport, Timeout: timeout, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return errors.New("agent redirect refused") }}
+	client := &http.Client{Transport: transport, Timeout: h.timeout(operation), CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return errors.New("agent redirect refused") }}
 	endpoint, err := agentURL(a, frame.State.Switch, operation)
 	if err != nil {
 		return switchwire.Envelope{}, err
@@ -83,13 +112,25 @@ func (h *HTTPSReplica) call(ctx context.Context, a switchwire.Agent, operation s
 	request.Header.Set("Content-Type", "application/json")
 	response, err := client.Do(request)
 	if err != nil {
-		return switchwire.Envelope{}, errors.New("agent HTTPS request failed")
+		return switchwire.Envelope{}, fmt.Errorf("agent HTTPS request fails: %w", err)
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
-		return switchwire.Envelope{}, fmt.Errorf("agent response status %d", response.StatusCode)
+		return switchwire.Envelope{}, statusError(response)
+	}
+	if remaining, err := strconv.ParseUint(response.Header.Get(switchwire.RemainingCheckinsHeader), 10, 64); err == nil {
+		if h.remaining == nil {
+			h.remaining = map[string]uint64{}
+		}
+		h.remaining[a.ID] = remaining
 	}
 	return readReplicaResponse(response.Body)
+}
+
+// statusError quotes a bounded reason, because the agent controls its text.
+func statusError(response *http.Response) error {
+	reason, _ := io.ReadAll(io.LimitReader(response.Body, maxErrorBody))
+	return fmt.Errorf("agent response status %d: %q", response.StatusCode, strings.TrimSpace(string(reason)))
 }
 
 func (h *HTTPSReplica) transport(a switchwire.Agent) (*http.Transport, error) {
@@ -97,7 +138,8 @@ func (h *HTTPSReplica) transport(a switchwire.Agent) (*http.Transport, error) {
 	if !ok || pin == [32]byte{} || !strings.HasPrefix(a.Endpoint, "https://") {
 		return nil, errors.New("agent HTTPS identity is not pinned")
 	}
-	return &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: h.Roots, VerifyConnection: func(c tls.ConnectionState) error {
+	// The connection limits keep an unreachable agent from using the longer content timeout.
+	return &http.Transport{DialContext: (&net.Dialer{Timeout: connectTimeout}).DialContext, TLSHandshakeTimeout: connectTimeout, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: h.Roots, VerifyConnection: func(c tls.ConnectionState) error {
 		if len(c.PeerCertificates) == 0 || sha256.Sum256(c.PeerCertificates[0].RawSubjectPublicKeyInfo) != pin {
 			return errors.New("agent TLS key does not match pin")
 		}

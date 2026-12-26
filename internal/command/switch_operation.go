@@ -11,7 +11,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -20,7 +22,6 @@ import (
 	"github.com/Crank-Git/epochalypse/internal/switchcontent"
 	"github.com/Crank-Git/epochalypse/internal/switches"
 	"github.com/Crank-Git/epochalypse/internal/switchwire"
-	"github.com/Crank-Git/epochalypse/internal/window"
 )
 
 const (
@@ -30,6 +31,7 @@ const (
 
 type armOptions struct {
 	stateDir, planPath, keyPath, bundlePath, pinsPath string
+	objects, quota                                    string
 }
 
 type armInputs struct {
@@ -45,12 +47,17 @@ func runSwitchArm(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 2
 	}
+	limits, err := parseWindowLimits(options.objects, options.quota)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
+		return 2
+	}
 	inputs, err := loadArmInputs(options)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1
 	}
-	db, err := installation.Open(options.stateDir, installation.Limits(window.DefaultLimits()))
+	db, err := installation.Open(options.stateDir, installation.Limits(limits))
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1
@@ -71,43 +78,70 @@ func runSwitchArm(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "arm plan does not match the retained draft")
 		return 1
 	}
-	record, result, armErr, err := executeArm(store, record, inputs, options.bundlePath)
-	if err != nil {
-		if record.State == switches.StateUncertain || record.State == switches.StateArmed {
-			if writeErr := json.NewEncoder(stdout).Encode(record); writeErr != nil {
-				_, _ = fmt.Fprintln(stderr, writeErr)
-				return 1
-			}
-		}
-		_, _ = fmt.Fprintln(stderr, err)
-		return 1
-	}
-	if result.Confirmed {
-		if err := initializeCheckins(options.bundlePath, inputs, result); err != nil {
+	// A retry of an issued arm request belongs to existing authority.
+	if record.Arm == nil {
+		if err := refuseProductionSwitch(); err != nil {
 			_, _ = fmt.Fprintln(stderr, err)
 			return 1
 		}
 	}
-	if err := json.NewEncoder(stdout).Encode(record); err != nil {
+	replica := &switchclient.HTTPSReplica{Pins: inputs.pins}
+	record, result, armErr, err := executeArm(store, record, inputs, replica, options.bundlePath)
+	reportAgents(stderr, replica, result.Errors)
+	return finishArm(stdout, stderr, options.bundlePath, inputs, record, armErr, err)
+}
+
+// finishArm accepts receipts from earlier runs, because each receipt proves durable agent state.
+func finishArm(stdout, stderr io.Writer, bundle string, inputs armInputs, record switches.Record, armErr, err error) int {
+	confirmed := record.Arm != nil && len(record.Arm.Armed) == 3
+	if confirmed {
+		if errors.Is(armErr, switchclient.ErrArmUncertain) {
+			armErr = nil
+		}
+		err = errors.Join(err, initializeCheckins(bundle, inputs, *record.Arm))
+	}
+	if record.State != switches.StateDraft {
+		if writeErr := json.NewEncoder(stdout).Encode(record); writeErr != nil {
+			_, _ = fmt.Fprintln(stderr, writeErr)
+			return 1
+		}
+	}
+	if err := errors.Join(armErr, err); err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
 		return 1
 	}
-	if armErr != nil {
-		_, _ = fmt.Fprintln(stderr, armErr)
-		return 1
-	}
-	if !result.Confirmed {
+	if !confirmed {
 		_, _ = fmt.Fprintln(stderr, "arm remains uncertain")
 		return 1
 	}
 	return 0
 }
 
-func initializeCheckins(bundle string, inputs armInputs, result switchclient.ArmResult) error {
-	request, err := readArmEvidence(bundle+".arm", inputs.plan, inputs.key, result)
-	if err != nil {
-		return err
+// lowCheckinCapacity leaves an owner with daily check-ins about three months for a replacement.
+const lowCheckinCapacity = 100
+
+// reportAgents writes one line for each failed agent and for each agent with a low journal capacity.
+func reportAgents(stderr io.Writer, replica *switchclient.HTTPSReplica, failures map[string]string) {
+	for _, id := range slices.Sorted(maps.Keys(failures)) {
+		_, _ = fmt.Fprintf(stderr, "agent %s: %s\n", id, failures[id])
 	}
-	return switchclient.InitializeRenewal(bundle+".checkins", inputs.plan, inputs.key, request.Request, result.Armed)
+	for _, id := range replica.AgentIDs() {
+		if remaining, _ := replica.RemainingCheckins(id); remaining < lowCheckinCapacity {
+			_, _ = fmt.Fprintf(stderr, "agent %s: the journal accepts only %d more check-ins; prepare a replacement switch\n", id, remaining)
+		}
+	}
+}
+
+func initializeCheckins(bundle string, inputs armInputs, evidence switches.ArmEvidence) error {
+	receipts := make(map[string]switchwire.Envelope, len(evidence.Armed))
+	for _, receipt := range evidence.Armed {
+		frame, err := switchwire.DecodeFrame(receipt.Body)
+		if err != nil {
+			return fmt.Errorf("decode retained arm receipt: %w", err)
+		}
+		receipts[frame.Signer] = receipt
+	}
+	return switchclient.InitializeRenewal(bundle+".checkins", inputs.plan, inputs.key, evidence.Request, receipts)
 }
 
 func parseArmOptions(args []string, stderr io.Writer) (armOptions, error) {
@@ -119,6 +153,7 @@ func parseArmOptions(args []string, stderr io.Writer) (armOptions, error) {
 	flags.StringVar(&options.keyPath, "owner-key", "", "Owner-only base64 Ed25519 private key file")
 	flags.StringVar(&options.bundlePath, "bundle", "", "Recovery bundle output path")
 	flags.StringVar(&options.pinsPath, "pins", "", "JSON map of HTTPS endpoints to TLS SPKI SHA256 pins")
+	retentionFlags(flags, &options.objects, &options.quota)
 	if err := flags.Parse(args); err != nil {
 		return options, err
 	}
@@ -158,15 +193,15 @@ func armRecordMatches(record switches.Record, inputs armInputs) bool {
 	return validState && planMatchesDraft(inputs.plan, inputs.key, record)
 }
 
-func executeArm(store *switches.Store, record switches.Record, inputs armInputs, bundlePath string) (switches.Record, switchclient.ArmResult, error, error) {
+func executeArm(store *switches.Store, record switches.Record, inputs armInputs, replica *switchclient.HTTPSReplica, bundlePath string) (switches.Record, switchclient.ArmResult, error, error) {
 	if record.Arm != nil {
 		previous, err := readArmEvidence(bundlePath+".arm", inputs.plan, inputs.key, switchclient.ArmResult{})
 		if err != nil || switches.ValidateArmEvidence(record, previous) != nil {
-			return record, switchclient.ArmResult{}, nil, errors.New("arm plan does not match retained owner intent")
+			return record, switchclient.ArmResult{}, nil, errors.Join(errors.New("arm plan does not match retained owner intent"), err)
 		}
 	}
 	registered := false
-	result, armErr := switchclient.PrepareAndArmWithIntent(context.Background(), inputs.plan, inputs.key, &switchclient.HTTPSReplica{Pins: inputs.pins}, bundlePath, func(request switchwire.Envelope) error {
+	result, armErr := switchclient.PrepareAndArmWithIntent(context.Background(), inputs.plan, inputs.key, replica, bundlePath, func(request switchwire.Envelope) error {
 		evidence := switches.ArmEvidence{OwnerKey: [32]byte(inputs.key.Public().(ed25519.PublicKey)), Certificate: inputs.plan.Certificate, CertificateSignature: inputs.plan.CertificateSignature, Request: request}
 		if record.Arm != nil {
 			evidence.Armed = append(evidence.Armed, record.Arm.Armed...)
@@ -180,6 +215,10 @@ func executeArm(store *switches.Store, record switches.Record, inputs armInputs,
 		return nil
 	})
 	evidence, evidenceErr := readArmEvidence(bundlePath+".arm", inputs.plan, inputs.key, result)
+	if armErr != nil && errors.Is(evidenceErr, os.ErrNotExist) {
+		// A failure before the signature leaves no arm request. The first error is the cause.
+		return record, result, armErr, nil
+	}
 	if evidenceErr != nil {
 		return record, result, armErr, evidenceErr
 	}
@@ -187,7 +226,7 @@ func executeArm(store *switches.Store, record switches.Record, inputs armInputs,
 	if registered {
 		updated, observeErr := store.ObserveArm(context.Background(), inputs.id, evidence)
 		if observeErr != nil {
-			return record, result, armErr, errors.New("arm status remains uncertain; local evidence update failed")
+			return record, result, armErr, fmt.Errorf("arm status remains uncertain; local evidence update fails: %w", observeErr)
 		}
 		record = updated
 	}
@@ -230,11 +269,11 @@ func readPrivatePlan(path string) (switchclient.Plan, error) {
 func readOwnerPrivateKey(path string) (ed25519.PrivateKey, error) {
 	data, err := readOwnerOnlyFile(path, 4096)
 	if err != nil {
-		return nil, fmt.Errorf("read owner key: %w", err)
+		return nil, fmt.Errorf("read private key: %w", err)
 	}
 	decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(data)))
 	if err != nil || len(decoded) != ed25519.PrivateKeySize {
-		return nil, errors.New("invalid owner private key file")
+		return nil, errors.New("the file requires one base64 Ed25519 private key")
 	}
 	return ed25519.PrivateKey(decoded), nil
 }
@@ -336,11 +375,11 @@ func planMatchesDraft(plan switchclient.Plan, key ed25519.PrivateKey, record swi
 func readArmEvidence(path string, plan switchclient.Plan, key ed25519.PrivateKey, result switchclient.ArmResult) (switches.ArmEvidence, error) {
 	data, err := readOwnerOnlyFile(path, switchwire.MaxEnvelope+4)
 	if err != nil {
-		return switches.ArmEvidence{}, errors.New("signed arm request is unavailable")
+		return switches.ArmEvidence{}, fmt.Errorf("signed arm request is unavailable: %w", err)
 	}
 	request, err := switchwire.ReadEnvelope(bytes.NewReader(data))
 	if err != nil {
-		return switches.ArmEvidence{}, errors.New("signed arm request is invalid")
+		return switches.ArmEvidence{}, fmt.Errorf("signed arm request is invalid: %w", err)
 	}
 	armed := make([]switchwire.Envelope, 0, len(result.Armed))
 	ids := make([]string, 0, len(result.Armed))

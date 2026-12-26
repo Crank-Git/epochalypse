@@ -24,6 +24,8 @@ const (
 	authorityLockName       = "authority.lock"
 	authorityCheckpointName = "checkpoint.dat"
 	authorityFormatVersion  = 1
+	// A version 2 record inherits the ciphertext of the preceding record.
+	authorityInheritVersion = 2
 	authorityCommitMarker   = "AUTHCOM1"
 	authorityDefaultMax     = 32 << 20
 	authorityMaxAllowed     = 64 << 20
@@ -80,10 +82,11 @@ type Journal struct {
 }
 
 type diskRecord struct {
-	Version        uint8  `json:"version"`
-	Generation     uint64 `json:"generation"`
-	PreviousSHA256 string `json:"previous_sha256"`
-	State          State  `json:"state"`
+	Version            uint8  `json:"version"`
+	Generation         uint64 `json:"generation"`
+	PreviousSHA256     string `json:"previous_sha256"`
+	InheritsCiphertext bool   `json:"inherits_ciphertext,omitempty"`
+	State              State  `json:"state"`
 }
 
 type checkpoint struct {
@@ -302,6 +305,14 @@ func (j *Journal) Snapshot() (State, error) {
 	return cloneAuthorityState(j.state), nil
 }
 
+// accepted returns the current phase and request without a copy of the content.
+// The caller must not change the returned bytes.
+func (j *Journal) accepted() (uint8, []byte) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.state.Phase, j.state.AcceptedRequest
+}
+
 // Commit appends one complete state before it updates the disposable checkpoint.
 func (j *Journal) Commit(next State) (State, error) {
 	j.mu.Lock()
@@ -321,6 +332,10 @@ func (j *Journal) Commit(next State) (State, error) {
 		Generation:     stateCopy.Generation,
 		PreviousSHA256: hex.EncodeToString(j.headHash[:]),
 		State:          stateCopy,
+	}
+	// The hash chain already authenticates the content. A repeated copy would exhaust the journal after a few check-ins.
+	if len(stateCopy.Ciphertext) != 0 && bytes.Equal(stateCopy.Ciphertext, j.state.Ciphertext) {
+		record.Version, record.InheritsCiphertext, record.State.Ciphertext = authorityInheritVersion, true, nil
 	}
 	// diskRecord contains only integers, booleans, strings, and byte slices.
 	payload, _ := json.Marshal(record)
@@ -500,7 +515,10 @@ func applyAuthorityRecord(payload []byte, checksum [sha256.Size]byte, state Stat
 	if err != nil {
 		return State{}, previous, fmt.Errorf("%w: invalid authority record: %w", ErrQuarantined, err)
 	}
-	if record.Version != authorityFormatVersion || record.Generation != state.Generation+1 || record.Generation == 0 {
+	if !validRecordContent(record, state) {
+		return State{}, previous, fmt.Errorf("%w: authority record version or content is invalid", ErrQuarantined)
+	}
+	if record.Generation != state.Generation+1 || record.Generation == 0 {
 		return State{}, previous, fmt.Errorf("%w: authority record generation is not consecutive", ErrQuarantined)
 	}
 	if record.PreviousSHA256 != hex.EncodeToString(previous[:]) || record.State.Generation != record.Generation || record.State.Phase > 3 {
@@ -509,7 +527,17 @@ func applyAuthorityRecord(payload []byte, checksum [sha256.Size]byte, state Stat
 	if (state.PossibleDisclosure && !record.State.PossibleDisclosure) || (state.UnsafeClock && !record.State.UnsafeClock) {
 		return State{}, previous, fmt.Errorf("%w: authority record clears an irreversible latch", ErrQuarantined)
 	}
-	return cloneAuthorityState(record.State), checksum, nil
+	if record.InheritsCiphertext {
+		record.State.Ciphertext = state.Ciphertext
+	}
+	return record.State, checksum, nil
+}
+
+func validRecordContent(record diskRecord, prior State) bool {
+	if record.InheritsCiphertext {
+		return record.Version == authorityInheritVersion && len(record.State.Ciphertext) == 0 && len(prior.Ciphertext) != 0
+	}
+	return record.Version == authorityFormatVersion
 }
 
 func (j *Journal) validateOrRepairCheckpoint() error {

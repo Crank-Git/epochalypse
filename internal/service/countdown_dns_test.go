@@ -10,6 +10,20 @@ import (
 	"github.com/Crank-Git/epochalypse/internal/countdown"
 )
 
+func signedTXTResponse(t *testing.T, respond func([]byte, bool) []byte, name string) *dns.Msg {
+	t.Helper()
+	query := dns.NewMsg(name, dns.TypeTXT)
+	query.Security = true
+	if err := query.Pack(); err != nil {
+		t.Fatal(err)
+	}
+	response := &dns.Msg{Data: respond(query.Data, true)}
+	if err := response.Unpack(); err != nil {
+		t.Fatal(err)
+	}
+	return response
+}
+
 func TestCountdownAuthorityServesAbsoluteTXTWithoutWindows(t *testing.T) {
 	config := Config{StateDir: t.TempDir(), CountdownZone: "countdown.example.", CountdownKeyFile: countdownServiceKey(t), Environment: "lab"}
 	s, err := openMainState(config)
@@ -27,15 +41,7 @@ func TestCountdownAuthorityServesAbsoluteTXTWithoutWindows(t *testing.T) {
 	if respond == nil {
 		t.Fatal("the window-disabled service omits the countdown authority")
 	}
-	query := dns.NewMsg(record.Name, dns.TypeTXT)
-	query.Security = true
-	if err := query.Pack(); err != nil {
-		t.Fatal(err)
-	}
-	response := &dns.Msg{Data: respond(query.Data, true)}
-	if err := response.Unpack(); err != nil {
-		t.Fatal(err)
-	}
+	response := signedTXTResponse(t, respond, record.Name)
 	if !response.Authoritative || response.Rcode != dns.RcodeSuccess || len(response.Answer) != 2 {
 		t.Fatalf("the signed TXT is unavailable: %s", response)
 	}

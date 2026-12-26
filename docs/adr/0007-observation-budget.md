@@ -15,6 +15,7 @@ Completion replaces the reservation with the actual encoded observation document
 The final document cannot exceed 16384 bytes.
 The transaction commits all resolver results before it releases unused bytes.
 A completed or partial run remains one retained object.
+The owner can delete a window with all of its runs. That transaction releases every charge.
 Physical bbolt page overhead and the fixed DNSKEY configuration record do not enter this JSON-byte budget.
 
 Independent observation allowances could let observations and windows each consume the full installation quota.

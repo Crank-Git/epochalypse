@@ -52,6 +52,10 @@ func (s *Store) ReserveRun(id string, targets []observation.Target, now time.Tim
 		return observation.Run{}, errors.New("resolver metadata exceeds the observation bound")
 	}
 	err = s.db.Update(func(tx *bolt.Tx) error {
+		// A deletion can commit after the first read. An orphan run blocks each later admission.
+		if tx.Bucket(windowBucket).Get([]byte(id)) == nil {
+			return ErrNotFound
+		}
 		if err := s.admits(tx, runReservation); err != nil {
 			return err
 		}
@@ -79,14 +83,21 @@ func decodeRun(data []byte) (runDocument, error) {
 	if len(doc.Run.Results) == 0 || len(doc.Run.Results) > 3 || doc.Run.Started.IsZero() {
 		return runDocument{}, errors.New("invalid durable observation interval")
 	}
-	if doc.Run.State == "pending" {
-		if doc.ReservedBytes != runReservation || doc.Run.Completed != nil {
-			return runDocument{}, errors.New("invalid durable observation reservation")
-		}
-	} else if (doc.Run.State != "complete" && doc.Run.State != "partial") || doc.ReservedBytes != 0 || doc.Run.Completed == nil {
-		return runDocument{}, errors.New("invalid durable observation state")
+	if err := validateRunState(doc); err != nil {
+		return runDocument{}, err
 	}
 	return doc, nil
+}
+
+func validateRunState(doc runDocument) error {
+	if doc.Run.State == "pending" {
+		if doc.ReservedBytes != runReservation || doc.Run.Completed != nil {
+			return errors.New("invalid durable observation reservation")
+		}
+	} else if (doc.Run.State != "complete" && doc.Run.State != "partial") || doc.ReservedBytes != 0 || doc.Run.Completed == nil {
+		return errors.New("invalid durable observation state")
+	}
+	return nil
 }
 
 func (s *Store) runAt(tx *bolt.Tx, key, data []byte) (runDocument, error) {
@@ -173,6 +184,10 @@ func validateResult(run observation.Run, target observation.Target, result obser
 	if result.Started.IsZero() || result.Completed.IsZero() {
 		return errors.New("provide the observed UTC times")
 	}
+	return validateResponse(result)
+}
+
+func validateResponse(result observation.Result) error {
 	if result.Error != "" {
 		if result.Rcode != nil || result.Flags != nil || (result.Error != "resolver_unavailable" && result.Error != "run_interrupted") {
 			return errors.New("an unavailable resolver cannot claim a DNS response")
