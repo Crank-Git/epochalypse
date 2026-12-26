@@ -7,6 +7,11 @@ import (
 	"time"
 )
 
+// captureLimit bounds one capture and the permitted difference between its clocks.
+const captureLimit = 250 * time.Millisecond
+
+var errSlowCapture = errors.New("the clock capture is slow")
+
 type systemClockRead func(int32) (time.Duration, error)
 
 type systemCaptureConfig struct {
@@ -63,12 +68,21 @@ func (c *systemCapture) read() (Capture, error) {
 	if err != nil {
 		return Capture{}, errors.Join(ErrClock, err, c.reset())
 	}
+	deviates := c.deviates(sample)
+	if sample.slow() && c.steady(sample) && !deviates {
+		// The next capture still checks the retained baseline.
+		return Capture{}, errors.Join(ErrClock, errSlowCapture)
+	}
 	if !c.valid(sample) {
+		result := ErrClock
+		if deviates {
+			result = errors.Join(ErrClock, errClockDeviation)
+		}
 		if sample.afterBootID == "" || sample.afterBoot < 0 || sample.afterMono < 0 {
-			return Capture{}, errors.Join(ErrClock, c.reset())
+			return Capture{}, errors.Join(result, c.reset())
 		}
 		c.setEpoch(sample.afterBootID, sample.afterBoot, sample.afterMono, sample.wall)
-		return Capture{}, ErrClock
+		return Capture{}, result
 	}
 	c.lastBoot, c.lastMono, c.lastWall = sample.afterBoot, sample.afterMono, sample.wall
 	return Capture{
@@ -106,7 +120,24 @@ func (c *systemCapture) readSample() (systemClockSample, error) {
 	return sample, err
 }
 
+// deviates compares the wall clock with boottime, which no time service can step.
+func (c *systemCapture) deviates(sample systemClockSample) bool {
+	if sample.beforeBoot < c.lastBoot || sample.afterBoot < sample.beforeBoot || sample.bootID != c.bootID {
+		return false
+	}
+	elapsed := sample.wall.Sub(c.lastWall)
+	return elapsed < sample.beforeBoot-c.lastBoot-clockEpsilon || elapsed > sample.afterBoot-c.lastBoot+clockEpsilon
+}
+
+func (s systemClockSample) slow() bool { return s.afterBoot-s.beforeBoot > captureLimit }
+
 func (c *systemCapture) valid(sample systemClockSample) bool {
+	return c.steady(sample) && !sample.slow() &&
+		absDuration(sample.wall.Sub(c.lastWall)-(sample.afterBoot-c.lastBoot)) <= captureLimit
+}
+
+// steady checks that the kernel clocks continue in the same boot without a suspend.
+func (c *systemCapture) steady(sample systemClockSample) bool {
 	if min(sample.beforeBoot, sample.beforeMono, sample.afterBoot, sample.afterMono) < 0 {
 		return false
 	}
@@ -114,14 +145,8 @@ func (c *systemCapture) valid(sample systemClockSample) bool {
 		sample.afterBoot < sample.beforeBoot || sample.afterMono < sample.beforeMono {
 		return false
 	}
-	if sample.beforeBoot < c.startBoot || sample.afterBoot-sample.beforeBoot > 250*time.Millisecond {
-		return false
-	}
 	bootDelta, monoDelta := sample.afterBoot-c.lastBoot, sample.afterMono-c.lastMono
-	if bootDelta < 0 || monoDelta < 0 || absDuration(bootDelta-monoDelta) > 250*time.Millisecond {
-		return false
-	}
-	return absDuration(sample.wall.Sub(c.lastWall)-bootDelta) <= 250*time.Millisecond
+	return sample.beforeBoot >= c.startBoot && bootDelta >= 0 && monoDelta >= 0 && absDuration(bootDelta-monoDelta) <= captureLimit
 }
 
 func (c *systemCapture) setBaseline() error {

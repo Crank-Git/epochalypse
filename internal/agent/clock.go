@@ -5,7 +5,17 @@ import (
 	"time"
 )
 
+// ErrClock reports missing or old clock evidence. The agent waits for new evidence.
 var ErrClock = errors.New("agent clock assessment is unavailable")
+
+// ErrClockFault reports evidence that contradicts the previous accepted reading.
+// The agent then stops permanently, because an earlier decision can be wrong.
+var ErrClockFault = errors.New("agent clock contradicts its previous reading")
+
+// errClockDeviation reports a wall clock that differs from its reference by more than epsilon.
+var errClockDeviation = errors.New("the wall clock is wrong by more than two seconds")
+
+const clockEpsilon = time.Duration(CandidateEpsilonSeconds) * time.Second
 
 const (
 	CandidateEpsilonSeconds   int64 = 2

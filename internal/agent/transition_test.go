@@ -193,7 +193,7 @@ func TestTransitionsPossibleDisclosureLatchBlocksPrepare(t *testing.T) {
 func TestTransitionsClockFailurePersistsUnsafeLatch(t *testing.T) {
 	fixture := newTransitionFixture(t)
 	config := fixture.config(0)
-	config.ReadClock = func() (Reading, error) { return Reading{}, errors.New("clock unavailable") }
+	config.ReadClock = func() (Reading, error) { return Reading{}, ErrClockFault }
 	transitions, err := NewTransitions(config)
 	if err != nil {
 		t.Fatal(err)
@@ -229,7 +229,7 @@ func TestTransitionsHandlerHidesClockFailureAndPersistsLatch(t *testing.T) {
 	fixture := newTransitionFixture(t)
 	config := fixture.config(0)
 	config.ReadClock = func() (Reading, error) {
-		return Reading{}, errors.New("clock unavailable; secret clock token")
+		return Reading{}, errors.Join(ErrClockFault, errors.New("secret clock token"))
 	}
 	transitions, err := NewTransitions(config)
 	if err != nil {

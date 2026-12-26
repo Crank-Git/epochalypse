@@ -134,7 +134,7 @@ func TestRetryWithholdsReceiptWhenClockLatchCannotPersist(t *testing.T) {
 		t.Run(operation, func(t *testing.T) {
 			fixture, transitions, request := retryFailureFixture(t, operation)
 			fault := errors.New("synthetic clock latch persistence failure")
-			transitions.clock = func() (Reading, error) { return Reading{}, ErrClock }
+			transitions.clock = func() (Reading, error) { return Reading{}, ErrClockFault }
 			transitions.lastSample = transitions.lastSample.Add(-time.Duration(CandidateSampleGapSeconds) * time.Second)
 			installDurabilityFault(fixture.journal, "sync-record-body", fault)
 			var receipt switchwire.Envelope

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -19,6 +20,7 @@ import (
 func (t *Transitions) Publish() error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	defer t.reportPause()
 	return t.publish()
 }
 
@@ -114,11 +116,12 @@ func (t *Transitions) validateRelease(current State) error {
 }
 
 // RunPublisher samples fresh clock evidence until the service stops or publication fails.
+// A clock pause delays the release. The next good reading decides again.
 func (t *Transitions) RunPublisher(ctx context.Context) error {
 	ticker := time.NewTicker(time.Duration(CandidateSampleGapSeconds) * time.Second)
 	defer ticker.Stop()
 	for {
-		if err := t.Publish(); err != nil {
+		if err := t.Publish(); err != nil && !clockPaused(err) {
 			return err
 		}
 		select {
@@ -127,6 +130,10 @@ func (t *Transitions) RunPublisher(ctx context.Context) error {
 		case <-ticker.C:
 		}
 	}
+}
+
+func clockPaused(err error) bool {
+	return errors.Is(err, ErrClock) && !errors.Is(err, ErrClockFault)
 }
 
 func (t *Transitions) servePublic(w http.ResponseWriter, r *http.Request) {
